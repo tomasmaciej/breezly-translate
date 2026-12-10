@@ -4,6 +4,7 @@
 #include <stop_token>
 
 #include "breezly_translate/resource/model_provider.hpp"
+#include "breezly_translate/streaming/translation_stream.hpp"
 #include "breezly_translate/translation_types.hpp"
 
 namespace breezly_translate {
@@ -19,6 +20,9 @@ class Translator {
 
     [[nodiscard]] Result<TranslationResult> translate(const TranslationRequest& request,
                                                       std::stop_token stop = {}) const;
+
+    [[nodiscard]] Result<TranslationStream> create_stream(const LanguagePair& languages,
+                                                          StreamOptions options = {}) const;
 
    private:
     std::shared_ptr<ITranslationBackend> backend_;

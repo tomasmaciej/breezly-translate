@@ -18,4 +18,24 @@ Result<TranslationResult> Translator::translate(const TranslationRequest& reques
     return detail::run_pipeline(backend_, *provider_, config_, request, stop);
 }
 
+Result<TranslationStream> Translator::create_stream(const LanguagePair& languages,
+                                                    StreamOptions options) const {
+    if (options.max_buffer_bytes == 0) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Stream max_buffer_bytes must be greater than zero",
+                                {}};
+    }
+    auto source = normalize_language_tag(languages.source);
+    if (!source) {
+        return std::move(source).error();
+    }
+    auto target = normalize_language_tag(languages.target);
+    if (!target) {
+        return std::move(target).error();
+    }
+    LanguagePair normalized{std::move(source).value(), std::move(target).value()};
+    return TranslationStream(backend_, provider_, config_, std::move(normalized),
+                             std::move(options));
+}
+
 }  // namespace breezly_translate

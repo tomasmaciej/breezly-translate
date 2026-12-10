@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BreezlyTranslate VERSION 0.1.0 LANGUAGES CXX)
+project(BreezlyTranslate VERSION 0.2.0 LANGUAGES CXX)
 
 option(BREEZLY_TRANSLATE_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 
@@ -10,6 +10,10 @@ add_library(breezly_translate STATIC
     src/breezly_translate/core/translation_pipeline.cpp
     src/breezly_translate/language/language_tag.cpp
     src/breezly_translate/resource/standalone_provider.cpp
+    src/breezly_translate/text/utf8.cpp
+    src/breezly_translate/text/sentence_segmenter.cpp
+    src/breezly_translate/streaming/sentence_buffer.cpp
+    src/breezly_translate/streaming/translation_stream.cpp
 )
 add_library(BreezlyTranslate::Core ALIAS breezly_translate)
 
@@ -51,6 +55,15 @@ if(BUILD_TESTING)
             retry_failure output_validation provider_injection identity exception_release)
         add_test(NAME breezly_translate_${test_name} COMMAND breezly_translate_tests ${test_name})
         set_tests_properties(breezly_translate_${test_name} PROPERTIES TIMEOUT 20)
+    endforeach()
+
+    add_executable(breezly_translate_streaming_tests tests/streaming_tests.cpp)
+    target_link_libraries(breezly_translate_streaming_tests PRIVATE BreezlyTranslate::Core)
+    breezly_translate_warnings(breezly_translate_streaming_tests)
+    foreach(test_name IN ITEMS basic_streaming abbreviations_and_decimals cjk_and_paragraphs
+            incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter)
+        add_test(NAME breezly_translate_stream_${test_name} COMMAND breezly_translate_streaming_tests ${test_name})
+        set_tests_properties(breezly_translate_stream_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
 endif()
 

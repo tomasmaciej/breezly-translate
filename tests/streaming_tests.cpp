@@ -1,0 +1,249 @@
+#include <iostream>
+#include <stdexcept>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "breezly_translate/translator.hpp"
+#include "support/mock_backend.hpp"
+
+using namespace breezly_translate;
+using breezly_translate::test::MockBackend;
+
+#define CHECK(expr)                          \
+    do {                                     \
+        if (!(expr)) {                       \
+            throw std::runtime_error(#expr); \
+        }                                    \
+    } while (false)
+
+namespace {
+
+template <typename T>
+void expect_error(const Result<T>& result, TranslationErrorCode code) {
+    CHECK(!result);
+    CHECK(result.error().code == code);
+}
+
+void basic_streaming() {
+    auto backend = std::make_shared<MockBackend>();
+    int seq = 0;
+    backend->state->on_translate = [&](const auto& req, auto) -> Result<BackendTranslationResult> {
+        ++seq;
+        return BackendTranslationResult{"[" + std::to_string(seq) + "]" + std::string(req.text)};
+    };
+    Translator translator(backend);
+    auto stream_res = translator.create_stream({"EN", "PL"});
+    CHECK(stream_res);
+    auto stream = std::move(stream_res).value();
+    CHECK(stream.state() == StreamState::active);
+    CHECK(stream.languages() == (LanguagePair{"en", "pl"}));
+
+    // Token-by-token input across sentence boundaries
+    auto r1 = stream.push("Hello");
+    CHECK(r1 && r1.value().empty());
+    auto r2 = stream.push(" world.");
+    CHECK(r2 && r2.value().empty());  // Waits for trailing whitespace before splitting
+    auto r3 = stream.push(" Second sentence! ");
+    CHECK(r3 && r3.value().size() == 2);
+    CHECK(r3.value()[0].text == "[1]Hello world.");
+    CHECK(r3.value()[1].text == "[2]Second sentence!");
+
+    auto r4 = stream.push("Final part");
+    CHECK(r4 && r4.value().empty());
+    auto fin = stream.finish();
+    CHECK(fin && fin.value().size() == 1);
+    CHECK(fin.value()[0].text == "[3]Final part");
+    CHECK(stream.state() == StreamState::finished);
+    CHECK(stream.buffered_bytes() == 0);
+}
+
+void abbreviations_and_decimals() {
+    auto backend = std::make_shared<MockBackend>();
+    Translator translator(backend);
+    auto stream = translator.create_stream({"en", "pl"}).value();
+
+    auto r1 = stream.push("Dr. Smith paid 3.14 USD. Wait... really? ");
+    CHECK(r1 && r1.value().size() == 2);
+    CHECK(r1.value()[0].text == "Dr. Smith paid 3.14 USD.");
+    CHECK(r1.value()[1].text == "Wait... really?");
+
+    auto fin = stream.finish();
+    CHECK(fin && fin.value().empty());
+}
+
+void cjk_and_paragraphs() {
+    auto backend = std::make_shared<MockBackend>();
+    Translator translator(backend);
+    auto stream = translator.create_stream({"en", "pl"}).value();
+
+    auto r1 = stream.push("First paragraph\n\nSecond line");
+    CHECK(r1 && r1.value().size() == 1);
+    CHECK(r1.value()[0].text == "First paragraph");
+
+    auto r2 = stream.push("。Next");
+    CHECK(r2 && r2.value().size() == 1);
+    CHECK(r2.value()[0].text == "Second line。");
+
+    auto fin = stream.finish();
+    CHECK(fin && fin.value().size() == 1);
+    CHECK(fin.value()[0].text == "Next");
+}
+
+void incremental_utf8() {
+    auto backend = std::make_shared<MockBackend>();
+    Translator translator(backend);
+    auto stream = translator.create_stream({"pl", "en"}).value();
+
+    // Split 4-byte emoji 🌍 (F0 9F 8C 8D) and 2-byte 'ć' (C4 87) across chunks
+    const std::string text = "Cześć 🌍. ";
+    std::vector<TranslationResult> collected;
+    for (char c : text) {
+        auto r = stream.push(std::string_view(&c, 1));
+        CHECK(r);
+        for (auto& item : r.value()) {
+            collected.push_back(std::move(item));
+        }
+    }
+    auto fin = stream.finish();
+    CHECK(fin && fin.value().empty());
+    CHECK(collected.size() == 1);
+    CHECK(collected[0].text == "Cześć 🌍.");
+
+    // Truncated UTF-8 at finish() must fail
+    auto bad_stream = translator.create_stream({"pl", "en"}).value();
+    CHECK(bad_stream.push("\xF0\x9F"));
+    expect_error(bad_stream.finish(), TranslationErrorCode::invalid_utf8);
+    CHECK(bad_stream.state() == StreamState::failed);
+
+    // Invalid UTF-8 mid-stream must fail immediately
+    auto bad_stream2 = translator.create_stream({"pl", "en"}).value();
+    expect_error(bad_stream2.push("\xC0\xAF"), TranslationErrorCode::invalid_utf8);
+    CHECK(bad_stream2.state() == StreamState::failed);
+}
+
+void buffer_limit_and_forced_split() {
+    auto backend = std::make_shared<MockBackend>();
+    Translator translator(backend);
+    auto stream = translator.create_stream({"en", "pl"}, {.max_buffer_bytes = 10}).value();
+
+    auto r1 = stream.push("alpha beta gamma");
+    CHECK(r1 && !r1.value().empty());
+    CHECK(stream.buffered_bytes() <= 10);
+
+    auto fin = stream.finish();
+    CHECK(fin);
+    std::string combined;
+    for (const auto& item : r1.value()) {
+        if (!combined.empty()) {
+            combined += ' ';
+        }
+        combined += item.text;
+    }
+    for (const auto& item : fin.value()) {
+        if (!combined.empty()) {
+            combined += ' ';
+        }
+        combined += item.text;
+    }
+    CHECK(combined == "alpha beta gamma");
+
+    // Buffer too small for a single 4-byte UTF-8 code point
+    auto tiny = translator.create_stream({"en", "pl"}, {.max_buffer_bytes = 2}).value();
+    expect_error(tiny.push("🌍"), TranslationErrorCode::input_too_large);
+    CHECK(tiny.state() == StreamState::failed);
+}
+
+void state_and_cancellation() {
+    auto backend = std::make_shared<MockBackend>();
+    Translator translator(backend);
+
+    // Invalid creation options
+    expect_error(translator.create_stream({"en", "pl"}, {.max_buffer_bytes = 0}),
+                 TranslationErrorCode::invalid_argument);
+    expect_error(translator.create_stream({"en_US", "pl"}), TranslationErrorCode::invalid_argument);
+
+    // Explicit cancel()
+    auto s1 = translator.create_stream({"en", "pl"}).value();
+    CHECK(s1.push("Hello"));
+    s1.cancel();
+    CHECK(s1.state() == StreamState::cancelled);
+    CHECK(s1.buffered_bytes() == 0);
+    expect_error(s1.push(" world."), TranslationErrorCode::invalid_stream_state);
+    expect_error(s1.finish(), TranslationErrorCode::invalid_stream_state);
+
+    // Stop token cancellation during push()
+    auto s2 = translator.create_stream({"en", "pl"}).value();
+    std::stop_source stop;
+    stop.request_stop();
+    expect_error(s2.push("Hello. ", stop.get_token()), TranslationErrorCode::cancelled);
+    CHECK(s2.state() == StreamState::cancelled);
+
+    // Push after finish()
+    auto s3 = translator.create_stream({"en", "pl"}).value();
+    CHECK(s3.finish());
+    CHECK(s3.state() == StreamState::finished);
+    expect_error(s3.push("late"), TranslationErrorCode::invalid_stream_state);
+    expect_error(s3.finish(), TranslationErrorCode::invalid_stream_state);
+}
+
+void custom_segmenter() {
+    class PipeSegmenter final : public ISentenceSegmenter {
+       public:
+        std::vector<std::size_t> find_boundaries(std::string_view text) const override {
+            std::vector<std::size_t> out;
+            for (std::size_t i = 0; i < text.size(); ++i) {
+                if (text[i] == '|') {
+                    out.push_back(i + 1);
+                }
+            }
+            return out;
+        }
+    };
+
+    auto backend = std::make_shared<MockBackend>();
+    Translator translator(backend);
+    auto stream =
+        translator.create_stream({"en", "pl"}, {.segmenter = std::make_shared<PipeSegmenter>()})
+            .value();
+
+    auto r = stream.push("one|two|three");
+    CHECK(r && r.value().size() == 2);
+    CHECK(r.value()[0].text == "one|");
+    CHECK(r.value()[1].text == "two|");
+
+    auto fin = stream.finish();
+    CHECK(fin && fin.value().size() == 1);
+    CHECK(fin.value()[0].text == "three");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::pair<std::string_view, void (*)()> tests[] = {
+        {"basic_streaming", basic_streaming},
+        {"abbreviations_and_decimals", abbreviations_and_decimals},
+        {"cjk_and_paragraphs", cjk_and_paragraphs},
+        {"incremental_utf8", incremental_utf8},
+        {"buffer_limit_and_forced_split", buffer_limit_and_forced_split},
+        {"state_and_cancellation", state_and_cancellation},
+        {"custom_segmenter", custom_segmenter},
+    };
+    if (argc != 2) {
+        return 2;
+    }
+    for (const auto& [name, run] : tests) {
+        if (name == argv[1]) {
+            try {
+                run();
+                return 0;
+            } catch (const std::exception& e) {
+                std::cerr << name << ": " << e.what() << '\n';
+                return 1;
+            }
+        }
+    }
+    return 2;
+}

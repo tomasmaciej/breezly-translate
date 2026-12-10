@@ -1,56 +1,11 @@
 #include "breezly_translate/core/translation_pipeline.hpp"
 
-#include <cstdint>
 #include <new>
 #include <utility>
 
+#include "breezly_translate/text/utf8.hpp"
+
 namespace breezly_translate::detail {
-namespace {
-
-// Strict scalar-value UTF-8 validation (reject overlong, surrogates, truncated sequences).
-bool valid_utf8(std::string_view text) {
-    std::size_t i = 0;
-    while (i < text.size()) {
-        const auto first = static_cast<unsigned char>(text[i++]);
-        if (first < 0x80) {
-            continue;
-        }
-        std::size_t remaining;
-        std::uint32_t value;
-        std::uint32_t minimum;
-        if (first >= 0xC2 && first <= 0xDF) {
-            remaining = 1;
-            value = first & 0x1F;
-            minimum = 0x80;
-        } else if (first >= 0xE0 && first <= 0xEF) {
-            remaining = 2;
-            value = first & 0x0F;
-            minimum = 0x800;
-        } else if (first >= 0xF0 && first <= 0xF4) {
-            remaining = 3;
-            value = first & 0x07;
-            minimum = 0x10000;
-        } else {
-            return false;
-        }
-        if (remaining > text.size() - i) {
-            return false;
-        }
-        for (std::size_t j = 0; j < remaining; ++j) {
-            const auto next = static_cast<unsigned char>(text[i++]);
-            if ((next & 0xC0) != 0x80) {
-                return false;
-            }
-            value = (value << 6) | (next & 0x3F);
-        }
-        if (value < minimum || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) {
-            return false;
-        }
-    }
-    return true;
-}
-
-}  // namespace
 
 Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend>& backend,
                                        IModelProvider& provider, const TranslatorConfig& config,
@@ -68,7 +23,7 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
             return fail(TranslationErrorCode::input_too_large,
                         "Input exceeds configured byte limit");
         }
-        if (!valid_utf8(request.text)) {
+        if (!is_valid_utf8(request.text)) {
             return fail(TranslationErrorCode::invalid_utf8, "Input is not valid UTF-8");
         }
         auto source = normalize_language_tag(request.languages.source);
@@ -144,7 +99,7 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
             return fail(TranslationErrorCode::translation_failed,
                         "Output exceeds configured byte limit");
         }
-        if (!valid_utf8(output)) {
+        if (!is_valid_utf8(output)) {
             return fail(TranslationErrorCode::translation_failed,
                         "Backend output is not valid UTF-8");
         }
