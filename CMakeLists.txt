@@ -1,0 +1,80 @@
+cmake_minimum_required(VERSION 3.24)
+project(BreezlyTranslate VERSION 0.1.0 LANGUAGES CXX)
+
+option(BREEZLY_TRANSLATE_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
+
+find_package(Threads REQUIRED)
+
+add_library(breezly_translate STATIC
+    src/breezly_translate/translator.cpp
+    src/breezly_translate/core/translation_pipeline.cpp
+    src/breezly_translate/language/language_tag.cpp
+    src/breezly_translate/resource/standalone_provider.cpp
+)
+add_library(BreezlyTranslate::Core ALIAS breezly_translate)
+
+target_compile_features(breezly_translate PUBLIC cxx_std_20)
+target_include_directories(breezly_translate PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>")
+target_link_libraries(breezly_translate PUBLIC Threads::Threads)
+set_target_properties(breezly_translate PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
+
+function(breezly_translate_warnings target)
+    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    if(MSVC)
+        target_compile_options(${target} PRIVATE /W4 /utf-8)
+    else()
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+    endif()
+endfunction()
+
+breezly_translate_warnings(breezly_translate)
+
+if(BREEZLY_TRANSLATE_ENABLE_SANITIZERS)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+        target_compile_options(breezly_translate PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(breezly_translate PUBLIC -fsanitize=address,undefined)
+    else()
+        message(FATAL_ERROR "Sanitizer option requires GCC or Clang with GNU-style flags")
+    endif()
+endif()
+
+if(PROJECT_IS_TOP_LEVEL)
+    include(CTest)
+endif()
+
+if(BUILD_TESTING)
+    add_executable(breezly_translate_tests tests/translation_tests.cpp)
+    target_link_libraries(breezly_translate_tests PRIVATE BreezlyTranslate::Core)
+    breezly_translate_warnings(breezly_translate_tests)
+    foreach(test_name IN ITEMS basic validation utf8 language limits unsupported backend_errors
+            cancellation reuse switch_model lease_lifetime lease_move concurrency waiting_cancel
+            retry_failure output_validation provider_injection identity exception_release)
+        add_test(NAME breezly_translate_${test_name} COMMAND breezly_translate_tests ${test_name})
+        set_tests_properties(breezly_translate_${test_name} PROPERTIES TIMEOUT 20)
+    endforeach()
+endif()
+
+# Explicit developer targets: normal builds never modify source files.
+if(PROJECT_IS_TOP_LEVEL)
+    find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format clang-format-22 clang-format-21 clang-format-20 clang-format-19 clang-format-18 clang-format-17 clang-format-16)
+    file(GLOB_RECURSE BREEZLY_TRANSLATE_FORMAT_FILES CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/src/*.hpp" "${PROJECT_SOURCE_DIR}/src/*.h"
+        "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.c"
+        "${PROJECT_SOURCE_DIR}/tests/*.hpp" "${PROJECT_SOURCE_DIR}/tests/*.h"
+        "${PROJECT_SOURCE_DIR}/tests/*.cpp" "${PROJECT_SOURCE_DIR}/tests/*.c")
+    if(CLANG_FORMAT_EXECUTABLE)
+        add_custom_target(format
+            COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file -i ${BREEZLY_TRANSLATE_FORMAT_FILES}
+            VERBATIM COMMENT "Formatting C/C++ sources")
+        add_custom_target(format-check
+            COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file --dry-run --Werror ${BREEZLY_TRANSLATE_FORMAT_FILES}
+            VERBATIM COMMENT "Checking C/C++ formatting")
+    else()
+        message(STATUS "clang-format not found; install version 16 or newer to use format targets")
+        foreach(format_target IN ITEMS format format-check)
+            add_custom_target(${format_target}
+                COMMAND ${CMAKE_COMMAND} -E echo "clang-format >= 16 is required"
+                COMMAND ${CMAKE_COMMAND} -E false VERBATIM)
+        endforeach()
+    endif()
+endif()
