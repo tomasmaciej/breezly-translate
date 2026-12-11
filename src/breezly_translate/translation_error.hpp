@@ -15,6 +15,7 @@ enum class TranslationErrorCode {
     resource_busy,
     input_too_large,
     translation_failed,
+    placeholder_corrupted,
     invalid_stream_state,
     cancelled,
     internal_error,

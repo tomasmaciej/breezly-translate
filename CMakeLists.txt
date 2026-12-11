@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BreezlyTranslate VERSION 0.2.0 LANGUAGES CXX)
+project(BreezlyTranslate VERSION 0.3.0 LANGUAGES CXX)
 
 option(BREEZLY_TRANSLATE_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 
@@ -12,6 +12,8 @@ add_library(breezly_translate STATIC
     src/breezly_translate/resource/standalone_provider.cpp
     src/breezly_translate/text/utf8.cpp
     src/breezly_translate/text/sentence_segmenter.cpp
+    src/breezly_translate/text/glossary.cpp
+    src/breezly_translate/text/placeholder_protection.cpp
     src/breezly_translate/streaming/sentence_buffer.cpp
     src/breezly_translate/streaming/translation_stream.cpp
 )
@@ -64,6 +66,15 @@ if(BUILD_TESTING)
             incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter)
         add_test(NAME breezly_translate_stream_${test_name} COMMAND breezly_translate_streaming_tests ${test_name})
         set_tests_properties(breezly_translate_stream_${test_name} PROPERTIES TIMEOUT 20)
+    endforeach()
+
+    add_executable(breezly_translate_text_tests tests/text_protection_tests.cpp)
+    target_link_libraries(breezly_translate_text_tests PRIVATE BreezlyTranslate::Core)
+    breezly_translate_warnings(breezly_translate_text_tests)
+    foreach(test_name IN ITEMS glossary_basic_and_restoration glossary_corruption_and_validation
+            placeholder_kinds_and_restoration placeholder_corruption_detection)
+        add_test(NAME breezly_translate_text_${test_name} COMMAND breezly_translate_text_tests ${test_name})
+        set_tests_properties(breezly_translate_text_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
 endif()
 
