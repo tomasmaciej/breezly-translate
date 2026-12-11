@@ -1,11 +1,52 @@
 #include "breezly_translate/core/translation_pipeline.hpp"
 
 #include <new>
+#include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "breezly_translate/text/utf8.hpp"
 
 namespace breezly_translate::detail {
+
+Result<std::monostate> validate_translation_options(const LanguagePair& normalized_pair,
+                                                    const TranslationOptions& options) {
+    if (options.glossary) {
+        const auto& gl = options.glossary->languages();
+        if (!gl.source.empty() || !gl.target.empty()) {
+            auto gl_source = normalize_language_tag(gl.source);
+            if (!gl_source) {
+                return std::move(gl_source).error();
+            }
+            auto gl_target = normalize_language_tag(gl.target);
+            if (!gl_target) {
+                return std::move(gl_target).error();
+            }
+            LanguagePair normalized_glossary{std::move(gl_source).value(),
+                                             std::move(gl_target).value()};
+            if (normalized_glossary != normalized_pair) {
+                return TranslationError{TranslationErrorCode::invalid_argument,
+                                        "Glossary language pair does not match request languages",
+                                        {}};
+            }
+        }
+    }
+    if (options.placeholder_protection) {
+        for (const auto& lit : options.placeholder_protection->custom_literals) {
+            if (lit.empty()) {
+                return TranslationError{TranslationErrorCode::invalid_argument,
+                                        "Custom placeholder literal must not be empty",
+                                        {}};
+            }
+            if (!is_valid_utf8(lit)) {
+                return TranslationError{TranslationErrorCode::invalid_utf8,
+                                        "Custom placeholder literal must be valid UTF-8",
+                                        {}};
+            }
+        }
+    }
+    return std::monostate{};
+}
 
 Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend>& backend,
                                        IModelProvider& provider, const TranslatorConfig& config,
@@ -14,6 +55,12 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
     const auto fail = [&](TranslationErrorCode code,
                           const char* message) -> Result<TranslationResult> {
         return TranslationError{code, message, backend_id};
+    };
+    const auto with_backend = [&](TranslationError err) -> Result<TranslationResult> {
+        if (err.backend_id.empty()) {
+            err.backend_id = backend_id;
+        }
+        return err;
     };
     try {
         if (stop.stop_requested()) {
@@ -35,6 +82,10 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
             return std::move(target).error();
         }
         LanguagePair pair{std::move(source).value(), std::move(target).value()};
+        auto options_valid = validate_translation_options(pair, request.options);
+        if (!options_valid) {
+            return std::move(options_valid).error();
+        }
         if (stop.stop_requested()) {
             return fail(TranslationErrorCode::cancelled, "Translation cancelled");
         }
@@ -70,9 +121,46 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
         if (model.max_input_bytes && request.text.size() > *model.max_input_bytes) {
             return fail(TranslationErrorCode::input_too_large, "Input exceeds model byte limit");
         }
+
+        // Pre-processing: protect placeholders first, then mask glossary terms while skipping
+        // placeholder tokens verbatim so rules cannot corrupt generated placeholder tokens.
+        std::string prepared_text = request.text;
+        std::vector<ProtectedSpan> protected_spans;
+        std::unordered_map<std::string, std::string> glossary_replacements;
+
+        if (request.options.placeholder_protection) {
+            PlaceholderProtector protector(*request.options.placeholder_protection);
+            auto protected_res = protector.protect(prepared_text);
+            if (!protected_res) {
+                return std::move(protected_res).error();
+            }
+            prepared_text = std::move(protected_res.value().text);
+            protected_spans = std::move(protected_res.value().spans);
+        }
+
+        if (request.options.glossary && !request.options.glossary->empty()) {
+            std::vector<std::string> skip_tokens;
+            skip_tokens.reserve(protected_spans.size());
+            for (const auto& span : protected_spans) {
+                skip_tokens.push_back(span.token);
+            }
+            auto masked =
+                request.options.glossary->apply_before_translation(prepared_text, skip_tokens);
+            if (!masked) {
+                return std::move(masked).error();
+            }
+            prepared_text = std::move(masked.value().text);
+            glossary_replacements = std::move(masked.value().replacements);
+        }
+
+        if (model.max_input_bytes && prepared_text.size() > *model.max_input_bytes) {
+            return fail(TranslationErrorCode::input_too_large,
+                        "Prepared input exceeds model byte limit");
+        }
         if (stop.stop_requested()) {
             return fail(TranslationErrorCode::cancelled, "Translation cancelled");
         }
+
         auto translated = [&]() -> Result<BackendTranslationResult> {
             auto lease = provider.acquire(backend, model, stop);
             if (!lease) {
@@ -86,22 +174,48 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
                 return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
                                         backend_id};
             }
-            return lease.value().model().translate({request.text, pair}, stop);
+            return lease.value().model().translate({prepared_text, pair}, stop);
         }();  // Release the lease before postprocessing.
+
         if (stop.stop_requested()) {
             return fail(TranslationErrorCode::cancelled, "Translation cancelled");
         }
         if (!translated) {
             return std::move(translated).error();
         }
-        auto& output = translated.value().text;
+
+        std::string output = std::move(translated.value().text);
+        if (!is_valid_utf8(output)) {
+            return fail(TranslationErrorCode::translation_failed,
+                        "Backend output is not valid UTF-8");
+        }
+
+        // Post-processing in reverse order: restore glossary terms, then placeholders.
+        if (!glossary_replacements.empty()) {
+            auto restored =
+                request.options.glossary->restore_after_translation(output, glossary_replacements);
+            if (!restored) {
+                return with_backend(std::move(restored).error());
+            }
+            output = std::move(restored).value();
+        }
+
+        if (!protected_spans.empty()) {
+            PlaceholderProtector protector(*request.options.placeholder_protection);
+            auto restored = protector.restore(output, protected_spans);
+            if (!restored) {
+                return with_backend(std::move(restored).error());
+            }
+            output = std::move(restored).value();
+        }
+
         if (output.size() > config.max_output_bytes) {
             return fail(TranslationErrorCode::translation_failed,
                         "Output exceeds configured byte limit");
         }
         if (!is_valid_utf8(output)) {
             return fail(TranslationErrorCode::translation_failed,
-                        "Backend output is not valid UTF-8");
+                        "Restored output is not valid UTF-8");
         }
         return TranslationResult{std::move(output), std::move(pair), backend_id, model.model_id,
                                  model.version};

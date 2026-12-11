@@ -18,6 +18,25 @@ Result<TranslationResult> Translator::translate(const TranslationRequest& reques
     return detail::run_pipeline(backend_, *provider_, config_, request, stop);
 }
 
+Result<TranslationSession> Translator::create_session(const LanguagePair& languages,
+                                                      TranslationOptions options) const {
+    auto source = normalize_language_tag(languages.source);
+    if (!source) {
+        return std::move(source).error();
+    }
+    auto target = normalize_language_tag(languages.target);
+    if (!target) {
+        return std::move(target).error();
+    }
+    LanguagePair normalized{std::move(source).value(), std::move(target).value()};
+    auto options_valid = detail::validate_translation_options(normalized, options);
+    if (!options_valid) {
+        return std::move(options_valid).error();
+    }
+    return TranslationSession(backend_, provider_, config_, std::move(normalized),
+                              std::move(options));
+}
+
 Result<TranslationStream> Translator::create_stream(const LanguagePair& languages,
                                                     StreamOptions options) const {
     if (options.max_buffer_bytes == 0) {
@@ -34,6 +53,11 @@ Result<TranslationStream> Translator::create_stream(const LanguagePair& language
         return std::move(target).error();
     }
     LanguagePair normalized{std::move(source).value(), std::move(target).value()};
+    auto options_valid =
+        detail::validate_translation_options(normalized, options.translation_options);
+    if (!options_valid) {
+        return std::move(options_valid).error();
+    }
     return TranslationStream(backend_, provider_, config_, std::move(normalized),
                              std::move(options));
 }

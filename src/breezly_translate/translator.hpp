@@ -3,6 +3,7 @@
 #include <memory>
 #include <stop_token>
 
+#include "breezly_translate/core/translation_session.hpp"
 #include "breezly_translate/resource/model_provider.hpp"
 #include "breezly_translate/streaming/translation_stream.hpp"
 #include "breezly_translate/translation_types.hpp"
@@ -20,6 +21,9 @@ class Translator {
 
     [[nodiscard]] Result<TranslationResult> translate(const TranslationRequest& request,
                                                       std::stop_token stop = {}) const;
+
+    [[nodiscard]] Result<TranslationSession> create_session(const LanguagePair& languages,
+                                                            TranslationOptions options = {}) const;
 
     [[nodiscard]] Result<TranslationStream> create_stream(const LanguagePair& languages,
                                                           StreamOptions options = {}) const;

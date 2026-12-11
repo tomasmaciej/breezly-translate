@@ -23,6 +23,7 @@ enum class StreamState {
 struct StreamOptions {
     std::size_t max_buffer_bytes = 4096;
     std::shared_ptr<const ISentenceSegmenter> segmenter = {};
+    TranslationOptions translation_options = {};
 };
 
 // Synchronous, single-consumer streaming translator.
@@ -41,6 +42,9 @@ class TranslationStream {
     [[nodiscard]] const LanguagePair& languages() const noexcept {
         return languages_;
     }
+    [[nodiscard]] const TranslationOptions& translation_options() const noexcept {
+        return translation_options_;
+    }
     [[nodiscard]] std::size_t buffered_bytes() const noexcept {
         return buffer_.buffered_bytes();
     }
@@ -52,6 +56,7 @@ class TranslationStream {
 
    private:
     friend class Translator;
+    friend class TranslationSession;
 
     TranslationStream(std::shared_ptr<ITranslationBackend> backend,
                       std::shared_ptr<IModelProvider> provider, TranslatorConfig config,
@@ -64,6 +69,7 @@ class TranslationStream {
     std::shared_ptr<IModelProvider> provider_;
     TranslatorConfig config_;
     LanguagePair languages_;
+    TranslationOptions translation_options_;
     SentenceBuffer buffer_;
     StreamState state_ = StreamState::active;
 };

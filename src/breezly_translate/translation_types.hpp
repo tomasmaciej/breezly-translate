@@ -1,15 +1,25 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
+#include <optional>
 #include <string>
 
 #include "breezly_translate/language/language_tag.hpp"
+#include "breezly_translate/text/glossary.hpp"
+#include "breezly_translate/text/placeholder_protection.hpp"
 
 namespace breezly_translate {
+
+struct TranslationOptions {
+    std::shared_ptr<const Glossary> glossary = {};
+    std::optional<PlaceholderProtectionOptions> placeholder_protection = {};
+};
 
 struct TranslationRequest {
     std::string text;
     LanguagePair languages;
+    TranslationOptions options = {};
 };
 
 struct TranslationResult {

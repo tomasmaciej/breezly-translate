@@ -63,6 +63,11 @@ Result<std::monostate> Glossary::add_rule(std::string_view source_term,
 }
 
 Result<Glossary::MaskedText> Glossary::apply_before_translation(std::string_view text) const {
+    return apply_before_translation(text, {});
+}
+
+Result<Glossary::MaskedText> Glossary::apply_before_translation(
+    std::string_view text, const std::vector<std::string>& skip_tokens) const {
     if (!is_valid_utf8(text)) {
         return TranslationError{
             TranslationErrorCode::invalid_utf8, "Input text is not valid UTF-8", {}};
@@ -91,6 +96,20 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(std::string_view
 
     std::size_t i = 0;
     while (i < text.size()) {
+        bool skipped = false;
+        for (const auto& skip : skip_tokens) {
+            if (!skip.empty() && i + skip.size() <= text.size() &&
+                text.substr(i, skip.size()) == skip) {
+                out.append(skip);
+                i += skip.size();
+                skipped = true;
+                break;
+            }
+        }
+        if (skipped) {
+            continue;
+        }
+
         bool matched = false;
         for (const GlossaryRule* rule : ordered) {
             const std::size_t len = rule->source_term.size();

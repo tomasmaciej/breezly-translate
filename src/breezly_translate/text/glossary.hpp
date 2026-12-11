@@ -48,6 +48,11 @@ class Glossary {
     // Returns invalid_utf8 if input is invalid UTF-8.
     [[nodiscard]] Result<MaskedText> apply_before_translation(std::string_view text) const;
 
+    // Replaces occurrences of glossary terms while copying any opaque tokens in
+    // skip_tokens verbatim without matching inside them.
+    [[nodiscard]] Result<MaskedText> apply_before_translation(
+        std::string_view text, const std::vector<std::string>& skip_tokens) const;
+
     // Restores glossary target terms from placeholders in translated output.
     // Returns placeholder_corrupted if any expected placeholder is missing or duplicated.
     [[nodiscard]] Result<std::string> restore_after_translation(

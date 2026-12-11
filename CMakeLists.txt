@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BreezlyTranslate VERSION 0.3.0 LANGUAGES CXX)
+project(BreezlyTranslate VERSION 0.4.0 LANGUAGES CXX)
 
 option(BREEZLY_TRANSLATE_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 
@@ -8,6 +8,7 @@ find_package(Threads REQUIRED)
 add_library(breezly_translate STATIC
     src/breezly_translate/translator.cpp
     src/breezly_translate/core/translation_pipeline.cpp
+    src/breezly_translate/core/translation_session.cpp
     src/breezly_translate/language/language_tag.cpp
     src/breezly_translate/resource/standalone_provider.cpp
     src/breezly_translate/text/utf8.cpp
@@ -75,6 +76,16 @@ if(BUILD_TESTING)
             placeholder_kinds_and_restoration placeholder_corruption_detection)
         add_test(NAME breezly_translate_text_${test_name} COMMAND breezly_translate_text_tests ${test_name})
         set_tests_properties(breezly_translate_text_${test_name} PROPERTIES TIMEOUT 20)
+    endforeach()
+
+    add_executable(breezly_translate_pipeline_tests tests/pipeline_session_tests.cpp)
+    target_link_libraries(breezly_translate_pipeline_tests PRIVATE BreezlyTranslate::Core)
+    breezly_translate_warnings(breezly_translate_pipeline_tests)
+    foreach(test_name IN ITEMS pipeline_placeholder_protection pipeline_glossary
+            pipeline_combined_no_token_collision stream_with_options
+            session_lifecycle_and_reload session_concurrency)
+        add_test(NAME breezly_translate_pipeline_${test_name} COMMAND breezly_translate_pipeline_tests ${test_name})
+        set_tests_properties(breezly_translate_pipeline_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
 endif()
 

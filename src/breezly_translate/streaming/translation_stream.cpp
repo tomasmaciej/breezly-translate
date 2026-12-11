@@ -14,6 +14,7 @@ TranslationStream::TranslationStream(std::shared_ptr<ITranslationBackend> backen
       provider_(std::move(provider)),
       config_(config),
       languages_(std::move(languages)),
+      translation_options_(std::move(options.translation_options)),
       buffer_(SentenceBufferConfig{options.max_buffer_bytes}, std::move(options.segmenter)) {}
 
 Result<std::vector<TranslationResult>> TranslationStream::push(std::string_view chunk,
@@ -79,8 +80,9 @@ Result<std::vector<TranslationResult>> TranslationStream::translate_segments(
             return TranslationError{
                 TranslationErrorCode::cancelled, "Translation stream cancelled", {}};
         }
-        auto translated = detail::run_pipeline(backend_, *provider_, config_,
-                                               TranslationRequest{segment, languages_}, stop);
+        auto translated = detail::run_pipeline(
+            backend_, *provider_, config_,
+            TranslationRequest{segment, languages_, translation_options_}, stop);
         if (!translated) {
             if (translated.error().code == TranslationErrorCode::cancelled) {
                 cancel();
