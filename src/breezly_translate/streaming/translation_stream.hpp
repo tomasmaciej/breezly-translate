@@ -6,6 +6,8 @@
 #include <string_view>
 #include <vector>
 
+#include "breezly_translate/cache/translation_cache.hpp"
+#include "breezly_translate/language/language_registry.hpp"
 #include "breezly_translate/resource/model_provider.hpp"
 #include "breezly_translate/result.hpp"
 #include "breezly_translate/streaming/sentence_buffer.hpp"
@@ -60,7 +62,9 @@ class TranslationStream {
 
     TranslationStream(std::shared_ptr<ITranslationBackend> backend,
                       std::shared_ptr<IModelProvider> provider, TranslatorConfig config,
-                      LanguagePair languages, StreamOptions options);
+                      LanguagePair languages, StreamOptions options,
+                      std::shared_ptr<TranslationCache> cache = {},
+                      std::shared_ptr<const LanguageRegistry> registry = {});
 
     Result<std::vector<TranslationResult>> translate_segments(
         const std::vector<std::string>& segments, std::stop_token stop);
@@ -71,6 +75,8 @@ class TranslationStream {
     LanguagePair languages_;
     TranslationOptions translation_options_;
     SentenceBuffer buffer_;
+    std::shared_ptr<TranslationCache> cache_;
+    std::shared_ptr<const LanguageRegistry> registry_;
     StreamState state_ = StreamState::active;
 };
 

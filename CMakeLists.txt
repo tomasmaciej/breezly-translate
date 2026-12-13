@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BreezlyTranslate VERSION 0.4.0 LANGUAGES CXX)
+project(BreezlyTranslate VERSION 0.5.0 LANGUAGES CXX)
 
 option(BREEZLY_TRANSLATE_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 
@@ -10,6 +10,7 @@ add_library(breezly_translate STATIC
     src/breezly_translate/core/translation_pipeline.cpp
     src/breezly_translate/core/translation_session.cpp
     src/breezly_translate/language/language_tag.cpp
+    src/breezly_translate/language/language_registry.cpp
     src/breezly_translate/resource/standalone_provider.cpp
     src/breezly_translate/text/utf8.cpp
     src/breezly_translate/text/sentence_segmenter.cpp
@@ -17,6 +18,7 @@ add_library(breezly_translate STATIC
     src/breezly_translate/text/placeholder_protection.cpp
     src/breezly_translate/streaming/sentence_buffer.cpp
     src/breezly_translate/streaming/translation_stream.cpp
+    src/breezly_translate/cache/translation_cache.cpp
 )
 add_library(BreezlyTranslate::Core ALIAS breezly_translate)
 
@@ -86,6 +88,15 @@ if(BUILD_TESTING)
             session_lifecycle_and_reload session_concurrency)
         add_test(NAME breezly_translate_pipeline_${test_name} COMMAND breezly_translate_pipeline_tests ${test_name})
         set_tests_properties(breezly_translate_pipeline_${test_name} PROPERTIES TIMEOUT 20)
+    endforeach()
+
+    add_executable(breezly_translate_cache_registry_tests tests/cache_registry_tests.cpp)
+    target_link_libraries(breezly_translate_cache_registry_tests PRIVATE BreezlyTranslate::Core)
+    breezly_translate_warnings(breezly_translate_cache_registry_tests)
+    foreach(test_name IN ITEMS cache_hit_miss_and_bypass cache_eviction_lru_and_byte_bounds
+            cache_with_placeholders_and_stream cache_concurrency language_registry_and_aliases)
+        add_test(NAME breezly_translate_cache_reg_${test_name} COMMAND breezly_translate_cache_registry_tests ${test_name})
+        set_tests_properties(breezly_translate_cache_reg_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
 endif()
 

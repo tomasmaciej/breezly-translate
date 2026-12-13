@@ -2,6 +2,8 @@
 
 #include <variant>
 
+#include "breezly_translate/cache/translation_cache.hpp"
+#include "breezly_translate/language/language_registry.hpp"
 #include "breezly_translate/translator.hpp"
 
 namespace breezly_translate::detail {
@@ -11,6 +13,8 @@ namespace breezly_translate::detail {
 
 Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend>& backend,
                                        IModelProvider& provider, const TranslatorConfig& config,
-                                       const TranslationRequest& request, std::stop_token stop);
+                                       const TranslationRequest& request, std::stop_token stop,
+                                       TranslationCache* cache = nullptr,
+                                       const LanguageRegistry* registry = nullptr);
 
 }  // namespace breezly_translate::detail

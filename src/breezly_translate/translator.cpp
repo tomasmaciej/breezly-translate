@@ -8,33 +8,53 @@
 namespace breezly_translate {
 
 Translator::Translator(std::shared_ptr<ITranslationBackend> backend, TranslatorConfig config,
-                       std::shared_ptr<IModelProvider> provider)
+                       std::shared_ptr<IModelProvider> provider,
+                       std::shared_ptr<TranslationCache> cache,
+                       std::shared_ptr<const LanguageRegistry> registry)
     : backend_(std::move(backend)),
       config_(config),
-      provider_(provider ? std::move(provider) : std::make_shared<StandaloneModelProvider>()) {}
+      provider_(provider ? std::move(provider) : std::make_shared<StandaloneModelProvider>()),
+      cache_(std::move(cache)),
+      registry_(std::move(registry)) {}
 
-Result<TranslationResult> Translator::translate(const TranslationRequest& request,
-                                                std::stop_token stop) const {
-    return detail::run_pipeline(backend_, *provider_, config_, request, stop);
-}
-
-Result<TranslationSession> Translator::create_session(const LanguagePair& languages,
-                                                      TranslationOptions options) const {
-    auto source = normalize_language_tag(languages.source);
+Result<LanguagePair> Translator::resolve_requested_pair(const LanguagePair& languages) const {
+    auto source = registry_ ? registry_->resolve_tag(languages.source)
+                            : normalize_language_tag(languages.source);
     if (!source) {
         return std::move(source).error();
     }
-    auto target = normalize_language_tag(languages.target);
+    auto target = registry_ ? registry_->resolve_tag(languages.target)
+                            : normalize_language_tag(languages.target);
     if (!target) {
         return std::move(target).error();
     }
     LanguagePair normalized{std::move(source).value(), std::move(target).value()};
-    auto options_valid = detail::validate_translation_options(normalized, options);
+    if (registry_ && normalized.source != normalized.target &&
+        !registry_->supports_pair(normalized)) {
+        return TranslationError{
+            TranslationErrorCode::unsupported_language_pair, "Language pair is not registered", {}};
+    }
+    return normalized;
+}
+
+Result<TranslationResult> Translator::translate(const TranslationRequest& request,
+                                                std::stop_token stop) const {
+    return detail::run_pipeline(backend_, *provider_, config_, request, stop, cache_.get(),
+                                registry_.get());
+}
+
+Result<TranslationSession> Translator::create_session(const LanguagePair& languages,
+                                                      TranslationOptions options) const {
+    auto normalized = resolve_requested_pair(languages);
+    if (!normalized) {
+        return std::move(normalized).error();
+    }
+    auto options_valid = detail::validate_translation_options(normalized.value(), options);
     if (!options_valid) {
         return std::move(options_valid).error();
     }
-    return TranslationSession(backend_, provider_, config_, std::move(normalized),
-                              std::move(options));
+    return TranslationSession(backend_, provider_, config_, std::move(normalized).value(),
+                              std::move(options), cache_, registry_);
 }
 
 Result<TranslationStream> Translator::create_stream(const LanguagePair& languages,
@@ -44,22 +64,17 @@ Result<TranslationStream> Translator::create_stream(const LanguagePair& language
                                 "Stream max_buffer_bytes must be greater than zero",
                                 {}};
     }
-    auto source = normalize_language_tag(languages.source);
-    if (!source) {
-        return std::move(source).error();
+    auto normalized = resolve_requested_pair(languages);
+    if (!normalized) {
+        return std::move(normalized).error();
     }
-    auto target = normalize_language_tag(languages.target);
-    if (!target) {
-        return std::move(target).error();
-    }
-    LanguagePair normalized{std::move(source).value(), std::move(target).value()};
     auto options_valid =
-        detail::validate_translation_options(normalized, options.translation_options);
+        detail::validate_translation_options(normalized.value(), options.translation_options);
     if (!options_valid) {
         return std::move(options_valid).error();
     }
-    return TranslationStream(backend_, provider_, config_, std::move(normalized),
-                             std::move(options));
+    return TranslationStream(backend_, provider_, config_, std::move(normalized).value(),
+                             std::move(options), cache_, registry_);
 }
 
 }  // namespace breezly_translate

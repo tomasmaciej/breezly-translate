@@ -9,13 +9,16 @@ namespace breezly_translate {
 TranslationStream::TranslationStream(std::shared_ptr<ITranslationBackend> backend,
                                      std::shared_ptr<IModelProvider> provider,
                                      TranslatorConfig config, LanguagePair languages,
-                                     StreamOptions options)
+                                     StreamOptions options, std::shared_ptr<TranslationCache> cache,
+                                     std::shared_ptr<const LanguageRegistry> registry)
     : backend_(std::move(backend)),
       provider_(std::move(provider)),
       config_(config),
       languages_(std::move(languages)),
       translation_options_(std::move(options.translation_options)),
-      buffer_(SentenceBufferConfig{options.max_buffer_bytes}, std::move(options.segmenter)) {}
+      buffer_(SentenceBufferConfig{options.max_buffer_bytes}, std::move(options.segmenter)),
+      cache_(std::move(cache)),
+      registry_(std::move(registry)) {}
 
 Result<std::vector<TranslationResult>> TranslationStream::push(std::string_view chunk,
                                                                std::stop_token stop) {
@@ -80,9 +83,10 @@ Result<std::vector<TranslationResult>> TranslationStream::translate_segments(
             return TranslationError{
                 TranslationErrorCode::cancelled, "Translation stream cancelled", {}};
         }
-        auto translated = detail::run_pipeline(
-            backend_, *provider_, config_,
-            TranslationRequest{segment, languages_, translation_options_}, stop);
+        auto translated =
+            detail::run_pipeline(backend_, *provider_, config_,
+                                 TranslationRequest{segment, languages_, translation_options_},
+                                 stop, cache_.get(), registry_.get());
         if (!translated) {
             if (translated.error().code == TranslationErrorCode::cancelled) {
                 cancel();

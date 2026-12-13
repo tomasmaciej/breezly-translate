@@ -14,6 +14,7 @@ namespace breezly_translate {
 struct TranslationOptions {
     std::shared_ptr<const Glossary> glossary = {};
     std::optional<PlaceholderProtectionOptions> placeholder_protection = {};
+    bool use_cache = true;
 };
 
 struct TranslationRequest {
@@ -28,6 +29,7 @@ struct TranslationResult {
     std::string backend_id;
     std::string model_id;
     std::string model_version;
+    bool from_cache = false;
 };
 
 struct TranslatorConfig {

@@ -4,6 +4,8 @@
 #include <stop_token>
 #include <string_view>
 
+#include "breezly_translate/cache/translation_cache.hpp"
+#include "breezly_translate/language/language_registry.hpp"
 #include "breezly_translate/resource/model_provider.hpp"
 #include "breezly_translate/result.hpp"
 #include "breezly_translate/streaming/translation_stream.hpp"
@@ -41,13 +43,17 @@ class TranslationSession {
 
     TranslationSession(std::shared_ptr<ITranslationBackend> backend,
                        std::shared_ptr<IModelProvider> provider, TranslatorConfig config,
-                       LanguagePair languages, TranslationOptions options);
+                       LanguagePair languages, TranslationOptions options,
+                       std::shared_ptr<TranslationCache> cache,
+                       std::shared_ptr<const LanguageRegistry> registry);
 
     std::shared_ptr<ITranslationBackend> backend_;
     std::shared_ptr<IModelProvider> provider_;
     TranslatorConfig config_;
     LanguagePair languages_;
     TranslationOptions options_;
+    std::shared_ptr<TranslationCache> cache_;
+    std::shared_ptr<const LanguageRegistry> registry_;
 };
 
 }  // namespace breezly_translate

@@ -50,7 +50,8 @@ Result<std::monostate> validate_translation_options(const LanguagePair& normaliz
 
 Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend>& backend,
                                        IModelProvider& provider, const TranslatorConfig& config,
-                                       const TranslationRequest& request, std::stop_token stop) {
+                                       const TranslationRequest& request, std::stop_token stop,
+                                       TranslationCache* cache, const LanguageRegistry* registry) {
     std::string backend_id;
     const auto fail = [&](TranslationErrorCode code,
                           const char* message) -> Result<TranslationResult> {
@@ -73,8 +74,10 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
         if (!is_valid_utf8(request.text)) {
             return fail(TranslationErrorCode::invalid_utf8, "Input is not valid UTF-8");
         }
-        auto source = normalize_language_tag(request.languages.source);
-        auto target = normalize_language_tag(request.languages.target);
+        auto source = registry ? registry->resolve_tag(request.languages.source)
+                               : normalize_language_tag(request.languages.source);
+        auto target = registry ? registry->resolve_tag(request.languages.target)
+                               : normalize_language_tag(request.languages.target);
         if (!source) {
             return std::move(source).error();
         }
@@ -95,7 +98,11 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
                 return fail(TranslationErrorCode::translation_failed,
                             "Output exceeds configured byte limit");
             }
-            return TranslationResult{request.text, std::move(pair), {}, {}, {}};
+            return TranslationResult{request.text, std::move(pair), {}, {}, {}, false};
+        }
+        if (registry && !registry->supports_pair(pair)) {
+            return fail(TranslationErrorCode::unsupported_language_pair,
+                        "Language pair is not registered");
         }
         if (!backend) {
             return fail(TranslationErrorCode::backend_unavailable,
@@ -161,33 +168,52 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
             return fail(TranslationErrorCode::cancelled, "Translation cancelled");
         }
 
-        auto translated = [&]() -> Result<BackendTranslationResult> {
-            auto lease = provider.acquire(backend, model, stop);
-            if (!lease) {
-                return std::move(lease).error();
+        std::string output;
+        bool from_cache = false;
+        const bool cache_enabled = (cache != nullptr && request.options.use_cache);
+        TranslationCacheKey cache_key;
+        if (cache_enabled) {
+            cache_key = TranslationCacheKey{
+                pair, backend_id, model.model_id, model.version, prepared_text,
+            };
+            if (auto cached = cache->get(cache_key)) {
+                output = std::move(*cached);
+                from_cache = true;
             }
-            if (!lease.value()) {
-                return TranslationError{TranslationErrorCode::internal_error,
-                                        "Provider returned an empty lease", backend_id};
-            }
+        }
+
+        if (!from_cache) {
+            auto translated = [&]() -> Result<BackendTranslationResult> {
+                auto lease = provider.acquire(backend, model, stop);
+                if (!lease) {
+                    return std::move(lease).error();
+                }
+                if (!lease.value()) {
+                    return TranslationError{TranslationErrorCode::internal_error,
+                                            "Provider returned an empty lease", backend_id};
+                }
+                if (stop.stop_requested()) {
+                    return TranslationError{TranslationErrorCode::cancelled,
+                                            "Translation cancelled", backend_id};
+                }
+                return lease.value().model().translate({prepared_text, pair}, stop);
+            }();  // Release the lease before postprocessing.
+
             if (stop.stop_requested()) {
-                return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
-                                        backend_id};
+                return fail(TranslationErrorCode::cancelled, "Translation cancelled");
             }
-            return lease.value().model().translate({prepared_text, pair}, stop);
-        }();  // Release the lease before postprocessing.
+            if (!translated) {
+                return std::move(translated).error();
+            }
 
-        if (stop.stop_requested()) {
-            return fail(TranslationErrorCode::cancelled, "Translation cancelled");
-        }
-        if (!translated) {
-            return std::move(translated).error();
-        }
-
-        std::string output = std::move(translated.value().text);
-        if (!is_valid_utf8(output)) {
-            return fail(TranslationErrorCode::translation_failed,
-                        "Backend output is not valid UTF-8");
+            output = std::move(translated.value().text);
+            if (!is_valid_utf8(output)) {
+                return fail(TranslationErrorCode::translation_failed,
+                            "Backend output is not valid UTF-8");
+            }
+            if (cache_enabled) {
+                cache->put(std::move(cache_key), output);
+            }
         }
 
         // Post-processing in reverse order: restore glossary terms, then placeholders.
@@ -217,8 +243,8 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
             return fail(TranslationErrorCode::translation_failed,
                         "Restored output is not valid UTF-8");
         }
-        return TranslationResult{std::move(output), std::move(pair), backend_id, model.model_id,
-                                 model.version};
+        return TranslationResult{std::move(output), std::move(pair), backend_id,
+                                 model.model_id,    model.version,   from_cache};
     } catch (const std::bad_alloc&) {
         return fail(TranslationErrorCode::insufficient_memory, "Translation allocation failed");
     } catch (...) {
