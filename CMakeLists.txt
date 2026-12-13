@@ -128,7 +128,8 @@ if(BUILD_TESTING)
     target_link_libraries(breezly_streaming_tests PRIVATE Breezly::Core)
     breezly_warnings(breezly_streaming_tests)
     foreach(test_name IN ITEMS basic_streaming abbreviations_and_decimals cjk_and_paragraphs
-            incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter)
+            incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter
+            large_unpunctuated_chunk_linear buggy_or_throwing_segmenter)
         add_test(NAME breezly_stream_${test_name} COMMAND breezly_streaming_tests ${test_name})
         set_tests_properties(breezly_stream_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -156,7 +157,8 @@ if(BUILD_TESTING)
     target_link_libraries(breezly_cache_registry_tests PRIVATE Breezly::Core)
     breezly_warnings(breezly_cache_registry_tests)
     foreach(test_name IN ITEMS cache_hit_miss_and_bypass cache_eviction_lru_and_byte_bounds
-            cache_with_placeholders_and_stream cache_concurrency language_registry_and_aliases)
+            cache_with_placeholders_and_stream cache_concurrency language_registry_and_aliases
+            cache_no_poisoning)
         add_test(NAME breezly_cache_reg_${test_name} COMMAND breezly_cache_registry_tests ${test_name})
         set_tests_properties(breezly_cache_reg_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -166,7 +168,8 @@ if(BUILD_TESTING)
     breezly_warnings(breezly_lang_detect_tests)
     foreach(test_name IN ITEMS detect_scripts detect_latin_languages
             detect_validation_and_undetermined detect_allowed_languages_filter
-            auto_detect_pipeline_and_custom_detector)
+            auto_detect_pipeline_and_custom_detector detect_allowed_regional_and_unknown
+            detect_mixed_han_and_kana)
         add_test(NAME breezly_detect_${test_name} COMMAND breezly_lang_detect_tests ${test_name})
         set_tests_properties(breezly_detect_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -177,7 +180,7 @@ if(BUILD_TESTING)
         breezly_warnings(breezly_engines_tests)
         foreach(test_name IN ITEMS manifest_parse_and_validation bergamot_lifecycle_and_translation
                 bergamot_errors_and_cancellation mlkit_offline_and_download_policy
-                mlkit_c_bridge_and_cancellation)
+                mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()
@@ -189,7 +192,8 @@ if(BUILD_TESTING)
         target_link_libraries(breezly_c_api_tests PRIVATE Breezly::C)
         breezly_warnings(breezly_c_api_tests)
         foreach(test_name IN ITEMS basic_and_version validation_and_errors
-                glossary_and_placeholders cache_and_session streaming_and_cancellation)
+                glossary_and_placeholders cache_and_session streaming_and_cancellation
+                uninit_error_and_overflow)
             add_test(NAME breezly_c_api_${test_name} COMMAND breezly_c_api_tests ${test_name})
             set_tests_properties(breezly_c_api_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()

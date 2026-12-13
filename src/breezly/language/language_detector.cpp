@@ -386,9 +386,17 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     if (hangul_count > 0) {
         scores["ko"] += static_cast<double>(hangul_count) * 3.0;
     }
-    if (kana_count > 0) {
-        scores["ja"] +=
-            static_cast<double>(kana_count) * 3.5 + static_cast<double>(han_count) * 2.5;
+    if (kana_count > 0 && han_count > 0) {
+        // Proportionally weight Han characters so a single stray Kana in Chinese text
+        // does not force Japanese with 1.0 confidence.
+        const double total_cjk = static_cast<double>(kana_count + han_count);
+        const double kana_ratio = static_cast<double>(kana_count) / total_cjk;
+        scores["ja"] += static_cast<double>(kana_count) * 4.0 +
+                        static_cast<double>(han_count) * 3.0 * std::min(1.0, kana_ratio * 4.0);
+        scores["zh"] +=
+            static_cast<double>(han_count) * 3.0 * std::max(0.0, 1.0 - kana_ratio * 4.0);
+    } else if (kana_count > 0) {
+        scores["ja"] += static_cast<double>(kana_count) * 3.5;
     } else if (han_count > 0) {
         scores["zh"] += static_cast<double>(han_count) * 3.0;
     }
@@ -442,6 +450,19 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         }
     }
 
+    // Compute total_score across all detected base languages BEFORE filtering by
+    // allowed_languages. This prevents both overconfidence (1.0 on disallowed languages)
+    // and confidence collapse when multiple regional variants (e.g. en-US, en-GB) share a base.
+    double total_score = 0.0;
+    for (const auto& [lang, score] : scores) {
+        if (score > 0.0) {
+            total_score += score;
+        }
+    }
+    if (total_score <= 0.0) {
+        return LanguageDetectionResult{"und", 0.0f, false, {}};
+    }
+
     // Filter against allowed_languages if specified
     std::vector<std::pair<LanguageTag, double>> ranked;
     if (!allowed_normalized.empty()) {
@@ -484,11 +505,6 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         }
         return a.first < b.first;
     });
-
-    double total_score = 0.0;
-    for (const auto& [lang, score] : ranked) {
-        total_score += score;
-    }
 
     // Dampen confidence on very weak Latin evidence (e.g. a single ambiguous token).
     const double top_score = ranked.front().second;

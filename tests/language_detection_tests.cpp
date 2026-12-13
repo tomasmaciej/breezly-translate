@@ -148,6 +148,32 @@ void auto_detect_pipeline_and_custom_detector() {
     CHECK(r_custom && r_custom.value().languages == (LanguagePair{"pl", "en"}));
 }
 
+void detect_allowed_regional_and_unknown() {
+    HeuristicLanguageDetector detector;
+
+    // Sibling regional tags (en-US, en-GB, en-AU) must NOT collapse confidence below min_confidence
+    const auto reg = detector.detect("Hello world, please translate this sentence with care.",
+                                     {.max_candidates = 3,
+                                      .min_confidence = 0.5f,
+                                      .allowed_languages = {"en-US", "en-GB", "en-AU", "pl"}});
+    CHECK(reg && reg.value().is_reliable && reg.value().confidence >= 0.5f);
+
+    // German text filtered to only {en, pl} must NOT inflate confidence to 1.0
+    const auto disallowed = detector.detect(
+        "Guten Morgen, das ist eine sehr gute Übersetzung für die Welt.",
+        {.max_candidates = 2, .min_confidence = 0.5f, .allowed_languages = {"en", "pl"}});
+    CHECK(disallowed && !disallowed.value().is_reliable);
+}
+
+void detect_mixed_han_and_kana() {
+    HeuristicLanguageDetector detector;
+    // Chinese sentence with one stray Japanese Hiragana character must not be 100% confident 'ja'
+    const auto res =
+        detector.detect("今天天气很好我们去公园玩吧这是一个非常长的中文句子用来测试の");
+    CHECK(res);
+    CHECK(res.value().language == "zh");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -157,6 +183,8 @@ int main(int argc, char** argv) {
         {"detect_validation_and_undetermined", detect_validation_and_undetermined},
         {"detect_allowed_languages_filter", detect_allowed_languages_filter},
         {"auto_detect_pipeline_and_custom_detector", auto_detect_pipeline_and_custom_detector},
+        {"detect_allowed_regional_and_unknown", detect_allowed_regional_and_unknown},
+        {"detect_mixed_han_and_kana", detect_mixed_han_and_kana},
     };
     if (argc != 2) {
         return 2;

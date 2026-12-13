@@ -1,4 +1,5 @@
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -104,7 +105,8 @@ static void test_basic_and_version(void) {
     CHECK(ctx.destroyed == 0);
 
     bt_translation_result_t res = {0};
-    CHECK(bt_translator_translate(translator, "Hello", 5, "EN", "PL", NULL, &res, &err) == BT_OK);
+    CHECK(bt_translator_translate(translator, "Hello", 5, "EN", "PL", NULL, NULL, &res, &err) ==
+          BT_OK);
     CHECK(strcmp(res.text, "PL:Hello") == 0);
     CHECK(strcmp(res.source_language, "en") == 0);
     CHECK(strcmp(res.target_language, "pl") == 0);
@@ -134,17 +136,20 @@ static void test_validation_and_errors(void) {
     bt_engine_destroy(engine);
 
     bt_translation_result_t res = {0};
-    CHECK(bt_translator_translate(NULL, "Hi", 2, "en", "pl", NULL, &res, &err) ==
+    CHECK(bt_translator_translate(NULL, "Hi", 2, "en", "pl", NULL, NULL, &res, &err) ==
           BT_ERR_INVALID_ARGUMENT);
     CHECK(err.status == BT_ERR_INVALID_ARGUMENT && err.message != NULL);
+    bt_error_clear(&err);
 
-    CHECK(bt_translator_translate(translator, "\xC0\xAF", 2, "en", "pl", NULL, &res, &err) ==
+    CHECK(bt_translator_translate(translator, "\xC0\xAF", 2, "en", "pl", NULL, NULL, &res, &err) ==
           BT_ERR_INVALID_UTF8);
-    CHECK(bt_translator_translate(translator, "Hi", 2, "en", "ja", NULL, &res, &err) ==
+    bt_error_clear(&err);
+    CHECK(bt_translator_translate(translator, "Hi", 2, "en", "ja", NULL, NULL, &res, &err) ==
           BT_ERR_UNSUPPORTED_LANGUAGE_PAIR);
+    bt_error_clear(&err);
 
     ctx.fail_engine = true;
-    CHECK(bt_translator_translate(translator, "Hi", 2, "en", "pl", NULL, &res, &err) ==
+    CHECK(bt_translator_translate(translator, "Hi", 2, "en", "pl", NULL, NULL, &res, &err) ==
           BT_ERR_TRANSLATION_FAILED);
     CHECK(strcmp(err.engine_id, "c-mock") == 0);
 
@@ -171,14 +176,14 @@ static void test_glossary_and_placeholders(void) {
 
     const char* input = "Give Mana Potion to {player_name} at NPC_001.";
     bt_translation_result_t res = {0};
-    CHECK(bt_translator_translate(translator, input, strlen(input), "en", "pl", &opts, &res,
+    CHECK(bt_translator_translate(translator, input, strlen(input), "en", "pl", &opts, NULL, &res,
                                   &err) == BT_OK);
     CHECK(strcmp(res.text, "Give Mikstura Many to {player_name} at NPC_001.") == 0);
     bt_translation_result_free(&res);
 
     /* Engine corrupts placeholder -> BT_ERR_PLACEHOLDER_CORRUPTED */
     ctx.drop_output = true;
-    CHECK(bt_translator_translate(translator, input, strlen(input), "en", "pl", &opts, &res,
+    CHECK(bt_translator_translate(translator, input, strlen(input), "en", "pl", &opts, NULL, &res,
                                   &err) == BT_ERR_PLACEHOLDER_CORRUPTED);
     CHECK(strcmp(err.engine_id, "c-mock") == 0);
 
@@ -262,6 +267,7 @@ static void test_streaming_and_cancellation(void) {
     CHECK(bt_stream_state(stream) == BT_STREAM_FINISHED);
 
     CHECK(bt_stream_push(stream, "late", 4, NULL, &list, &err) == BT_ERR_INVALID_STREAM_STATE);
+    bt_error_clear(&err);
     bt_stream_destroy(stream);
 
     /* Cancellation via bt_cancel_token_t */
@@ -278,6 +284,52 @@ static void test_streaming_and_cancellation(void) {
 
     bt_cancel_token_destroy(token);
     bt_error_clear(&err);
+    bt_translator_destroy(translator);
+}
+
+static bt_status_t overflow_translate(void* user_data, const char* text, size_t text_len,
+                                      const char* src, const char* dst, char* out_buf,
+                                      size_t out_cap, size_t* out_written) {
+    (void)user_data;
+    (void)text;
+    (void)text_len;
+    (void)src;
+    (void)dst;
+    (void)out_buf;
+    (void)out_cap;
+    *out_written = SIZE_MAX;
+    return BT_ERR_INSUFFICIENT_MEMORY;
+}
+
+static void test_uninit_error_and_overflow(void) {
+    /* Deliberately fill bt_error_t with garbage bytes to verify C API never frees on entry. */
+    bt_error_t err;
+    memset(&err, 0xA5, sizeof(err));
+
+    bt_language_detection_result_t det = {0};
+    CHECK(bt_detect_language("Hello world, this is English.", 29, &det, &err) == BT_OK);
+    CHECK(err.status == BT_OK && err.message == NULL && err.engine_id == NULL);
+    bt_language_detection_result_free(&det);
+
+    /* Adversarial callback requesting SIZE_MAX output must fail cleanly without overflow/OOM. */
+    bt_engine_vtable_t vtable;
+    memset(&vtable, 0, sizeof(vtable));
+    vtable.engine_id = "overflow-mock";
+    vtable.model_version = "1";
+    vtable.supports = mock_supports;
+    vtable.translate = overflow_translate;
+
+    bt_engine_t* engine = NULL;
+    bt_error_t err2 = BT_ERROR_INIT;
+    CHECK(bt_engine_create(&vtable, &engine, &err2) == BT_OK);
+    bt_translator_t* translator = NULL;
+    CHECK(bt_translator_create(engine, NULL, NULL, &translator, &err2) == BT_OK);
+    bt_engine_destroy(engine);
+
+    bt_translation_result_t res = {0};
+    CHECK(bt_translator_translate(translator, "Hi", 2, "en", "pl", NULL, NULL, &res, &err2) ==
+          BT_ERR_TRANSLATION_FAILED);
+    bt_error_clear(&err2);
     bt_translator_destroy(translator);
 }
 
@@ -303,6 +355,10 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "streaming_and_cancellation") == 0) {
         test_streaming_and_cancellation();
+        return 0;
+    }
+    if (strcmp(argv[1], "uninit_error_and_overflow") == 0) {
+        test_uninit_error_and_overflow();
         return 0;
     }
     return 2;

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <stop_token>
@@ -421,6 +422,28 @@ void mlkit_c_bridge_and_cancellation() {
     CHECK(ctx.destroyed == 1);
 }
 
+int c_mlkit_overflow_translate(void*, const char*, const char*, const char*, size_t, char*, size_t,
+                               size_t* out_written) {
+    *out_written = std::numeric_limits<size_t>::max();
+    return -2;
+}
+
+void mlkit_c_bridge_overflow_rejection() {
+    CMlKitCtx ctx;
+    ctx.downloaded = true;
+    MlKitCBridgeVtable vtable;
+    vtable.supports_language = c_mlkit_supports;
+    vtable.model_status = c_mlkit_status;
+    vtable.translate = c_mlkit_overflow_translate;
+    vtable.user_data = &ctx;
+
+    auto bridge = make_c_mlkit_bridge(vtable).value();
+    auto engine = MlKitEngine::create(std::move(bridge)).value();
+    Translator translator(engine);
+    expect_error(translator.translate({"Hi", {"en", "pl"}}),
+                 TranslationErrorCode::translation_failed);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -430,6 +453,7 @@ int main(int argc, char** argv) {
         {"bergamot_errors_and_cancellation", bergamot_errors_and_cancellation},
         {"mlkit_offline_and_download_policy", mlkit_offline_and_download_policy},
         {"mlkit_c_bridge_and_cancellation", mlkit_c_bridge_and_cancellation},
+        {"mlkit_c_bridge_overflow_rejection", mlkit_c_bridge_overflow_rejection},
     };
     if (argc != 2) {
         return 2;

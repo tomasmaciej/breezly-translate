@@ -51,11 +51,15 @@ typedef enum bt_stream_state {
     BT_STREAM_FAILED = 3,
 } bt_stream_state_t;
 
+/* Error out-parameter. Functions zero-initialize out_error on entry without freeing
+ * previous pointers; callers must invoke bt_error_clear() before reusing a populated error. */
 typedef struct bt_error {
     bt_status_t status;
     char* message;
     char* engine_id;
 } bt_error_t;
+
+#define BT_ERROR_INIT {BT_OK, NULL, NULL}
 
 typedef struct bt_engine bt_engine_t;
 typedef struct bt_glossary bt_glossary_t;
@@ -96,7 +100,6 @@ typedef struct bt_translation_options {
     const bt_glossary_t* glossary;
     bt_placeholder_options_t placeholder_protection;
     bool use_cache;
-    const bt_cancel_token_t* cancel_token;
 } bt_translation_options_t;
 
 typedef struct bt_stream_options {
@@ -197,14 +200,14 @@ BT_API bt_cache_stats_t bt_cache_stats(const bt_cache_t* cache);
 BT_API void bt_cache_destroy(bt_cache_t* cache);
 
 /* Translator */
-BT_API bt_status_t bt_translator_create(const bt_engine_t* engine,
-                                        const bt_translator_config_t* config,
-                                        const bt_cache_t* cache, bt_translator_t** out_translator,
+BT_API bt_status_t bt_translator_create(bt_engine_t* engine, const bt_translator_config_t* config,
+                                        bt_cache_t* cache, bt_translator_t** out_translator,
                                         bt_error_t* out_error);
 BT_API bt_status_t bt_translator_translate(const bt_translator_t* translator, const char* text,
                                            size_t text_len, const char* source_lang,
                                            const char* target_lang,
                                            const bt_translation_options_t* options,
+                                           const bt_cancel_token_t* cancel_token,
                                            bt_translation_result_t* out_result,
                                            bt_error_t* out_error);
 BT_API void bt_translator_destroy(bt_translator_t* translator);

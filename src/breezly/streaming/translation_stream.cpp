@@ -1,5 +1,6 @@
 #include "breezly/streaming/translation_stream.hpp"
 
+#include <new>
 #include <utility>
 
 #include "breezly/core/translation_pipeline.hpp"
@@ -32,13 +33,25 @@ Result<std::vector<TranslationResult>> TranslationStream::push(std::string_view 
         return TranslationError{
             TranslationErrorCode::cancelled, "Translation stream cancelled", {}};
     }
-    auto segments = buffer_.push(chunk);
-    if (!segments) {
+    try {
+        auto segments = buffer_.push(chunk);
+        if (!segments) {
+            state_ = StreamState::failed;
+            buffer_.clear();
+            return std::move(segments).error();
+        }
+        return translate_segments(segments.value(), stop);
+    } catch (const std::bad_alloc&) {
         state_ = StreamState::failed;
         buffer_.clear();
-        return std::move(segments).error();
+        return TranslationError{
+            TranslationErrorCode::insufficient_memory, "Translation stream allocation failed", {}};
+    } catch (...) {
+        state_ = StreamState::failed;
+        buffer_.clear();
+        return TranslationError{
+            TranslationErrorCode::internal_error, "Unexpected exception in translation stream", {}};
     }
-    return translate_segments(segments.value(), stop);
 }
 
 Result<std::vector<TranslationResult>> TranslationStream::finish(std::stop_token stop) {
@@ -52,18 +65,30 @@ Result<std::vector<TranslationResult>> TranslationStream::finish(std::stop_token
         return TranslationError{
             TranslationErrorCode::cancelled, "Translation stream cancelled", {}};
     }
-    auto segments = buffer_.finish();
-    if (!segments) {
+    try {
+        auto segments = buffer_.finish();
+        if (!segments) {
+            state_ = StreamState::failed;
+            buffer_.clear();
+            return std::move(segments).error();
+        }
+        auto translated = translate_segments(segments.value(), stop);
+        if (!translated) {
+            return std::move(translated).error();
+        }
+        state_ = StreamState::finished;
+        return translated;
+    } catch (const std::bad_alloc&) {
         state_ = StreamState::failed;
         buffer_.clear();
-        return std::move(segments).error();
+        return TranslationError{
+            TranslationErrorCode::insufficient_memory, "Translation stream allocation failed", {}};
+    } catch (...) {
+        state_ = StreamState::failed;
+        buffer_.clear();
+        return TranslationError{
+            TranslationErrorCode::internal_error, "Unexpected exception in translation stream", {}};
     }
-    auto translated = translate_segments(segments.value(), stop);
-    if (!translated) {
-        return std::move(translated).error();
-    }
-    state_ = StreamState::finished;
-    return translated;
 }
 
 void TranslationStream::cancel() noexcept {

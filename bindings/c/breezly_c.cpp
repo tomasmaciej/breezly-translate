@@ -1,5 +1,6 @@
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <new>
 #include <optional>
@@ -131,10 +132,17 @@ TranslationErrorCode from_c_status(bt_status_t status) noexcept {
     return TranslationErrorCode::internal_error;
 }
 
+void init_error_if_present(bt_error_t* out_error) noexcept {
+    if (out_error) {
+        out_error->status = BT_OK;
+        out_error->message = nullptr;
+        out_error->engine_id = nullptr;
+    }
+}
+
 bt_status_t set_error(bt_error_t* out_error, bt_status_t status, std::string_view message,
                       std::string_view engine_id = {}) noexcept {
     if (out_error) {
-        bt_error_clear(out_error);
         out_error->status = status;
         out_error->message = dup_string(message);
         out_error->engine_id = dup_string(engine_id);
@@ -144,12 +152,6 @@ bt_status_t set_error(bt_error_t* out_error, bt_status_t status, std::string_vie
 
 bt_status_t set_error(bt_error_t* out_error, const TranslationError& err) noexcept {
     return set_error(out_error, to_c_status(err.code), err.message, err.engine_id);
-}
-
-void clear_error_if_present(bt_error_t* out_error) noexcept {
-    if (out_error) {
-        bt_error_clear(out_error);
-    }
 }
 
 std::stop_token get_stop_token(const bt_cancel_token_t* token) noexcept {
@@ -246,7 +248,13 @@ class CallbackModel final : public ITranslationModel {
             return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
                                     state_->engine_id};
         }
-        std::size_t capacity = request.text.size() * 2 + 64;
+        constexpr std::size_t kMaxCallbackOutputBytes = 16 * 1024 * 1024;
+        std::size_t capacity = 64;
+        if (request.text.size() <= (kMaxCallbackOutputBytes - 64) / 2) {
+            capacity = request.text.size() * 2 + 64;
+        } else {
+            capacity = kMaxCallbackOutputBytes;
+        }
         std::string buffer(capacity, '\0');
         std::size_t written = 0;
 
@@ -256,6 +264,12 @@ class CallbackModel final : public ITranslationModel {
                               buffer.data(), buffer.size(), &written);
 
         if (status == BT_ERR_INSUFFICIENT_MEMORY && written >= buffer.size()) {
+            if (written >= kMaxCallbackOutputBytes ||
+                written == std::numeric_limits<std::size_t>::max()) {
+                return TranslationError{TranslationErrorCode::translation_failed,
+                                        "C callback engine requested output exceeding safety limit",
+                                        state_->engine_id};
+            }
             buffer.resize(written + 1, '\0');
             std::size_t retry_written = 0;
             status = state_->translate(state_->user_data, request.text.data(), request.text.size(),
@@ -358,7 +372,6 @@ bt_translation_options_t bt_translation_options_default(void) {
         nullptr,
         bt_placeholder_options_default(),
         true,
-        nullptr,
     };
 }
 
@@ -406,7 +419,7 @@ void bt_language_detection_result_free(bt_language_detection_result_t* result) {
 
 bt_status_t bt_detect_language(const char* text, size_t text_len,
                                bt_language_detection_result_t* out_result, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!out_result || (!text && text_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_detect_language");
@@ -473,7 +486,7 @@ void bt_cancel_token_destroy(bt_cancel_token_t* token) {
 
 bt_status_t bt_engine_create(const bt_engine_vtable_t* vtable, bt_engine_t** out_engine,
                              bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!vtable || !out_engine || !vtable->engine_id || vtable->engine_id[0] == '\0' ||
         !vtable->supports || !vtable->translate) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
@@ -491,11 +504,13 @@ bt_status_t bt_engine_create(const bt_engine_vtable_t* vtable, bt_engine_t** out
         }
         state->supports = vtable->supports;
         state->translate = vtable->translate;
-        state->destroy_user_data = vtable->destroy_user_data;
         state->user_data = vtable->user_data;
 
-        auto engine = std::make_shared<CallbackEngine>(std::move(state));
-        *out_engine = new bt_engine{std::move(engine)};
+        auto engine = std::make_shared<CallbackEngine>(state);
+        auto* handle = new bt_engine{std::move(engine)};
+        // Commit ownership of user_data only after all allocations succeed.
+        state->destroy_user_data = vtable->destroy_user_data;
+        *out_engine = handle;
         return BT_OK;
     } catch (const std::bad_alloc&) {
         return set_error(out_error, BT_ERR_INSUFFICIENT_MEMORY, "Failed to allocate engine");
@@ -510,7 +525,7 @@ void bt_engine_destroy(bt_engine_t* engine) {
 
 bt_status_t bt_glossary_create(const char* source_lang, const char* target_lang,
                                bt_glossary_t** out_glossary, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!out_glossary) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT, "Null glossary output pointer");
     }
@@ -547,7 +562,7 @@ bt_status_t bt_glossary_create(const char* source_lang, const char* target_lang,
 bt_status_t bt_glossary_add_rule(bt_glossary_t* glossary, const char* source_term,
                                  const char* target_term, bool case_sensitive,
                                  bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!glossary || !source_term || !target_term) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT, "Null glossary or term pointer");
     }
@@ -574,7 +589,7 @@ void bt_glossary_destroy(bt_glossary_t* glossary) {
 
 bt_status_t bt_cache_create(const bt_cache_config_t* config, bt_cache_t** out_cache,
                             bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!out_cache) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT, "Null cache output pointer");
     }
@@ -612,10 +627,10 @@ void bt_cache_destroy(bt_cache_t* cache) {
     delete cache;
 }
 
-bt_status_t bt_translator_create(const bt_engine_t* engine, const bt_translator_config_t* config,
-                                 const bt_cache_t* cache, bt_translator_t** out_translator,
+bt_status_t bt_translator_create(bt_engine_t* engine, const bt_translator_config_t* config,
+                                 bt_cache_t* cache, bt_translator_t** out_translator,
                                  bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!out_translator) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT, "Null translator output pointer");
     }
@@ -642,8 +657,9 @@ bt_status_t bt_translator_translate(const bt_translator_t* translator, const cha
                                     size_t text_len, const char* source_lang,
                                     const char* target_lang,
                                     const bt_translation_options_t* options,
+                                    const bt_cancel_token_t* cancel_token,
                                     bt_translation_result_t* out_result, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!translator || !source_lang || !target_lang || !out_result || (!text && text_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_translator_translate");
@@ -655,7 +671,6 @@ bt_status_t bt_translator_translate(const bt_translator_t* translator, const cha
             LanguagePair{source_lang, target_lang},
             convert_options(options),
         };
-        const bt_cancel_token_t* cancel_token = options ? options->cancel_token : nullptr;
         auto res = translator->impl.translate(req, get_stop_token(cancel_token));
         if (!res) {
             return set_error(out_error, res.error());
@@ -679,7 +694,7 @@ void bt_translator_destroy(bt_translator_t* translator) {
 bt_status_t bt_session_create(const bt_translator_t* translator, const char* source_lang,
                               const char* target_lang, const bt_translation_options_t* options,
                               bt_session_t** out_session, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!translator || !source_lang || !target_lang || !out_session) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_session_create");
@@ -703,7 +718,7 @@ bt_status_t bt_session_create(const bt_translator_t* translator, const char* sou
 bt_status_t bt_session_translate(const bt_session_t* session, const char* text, size_t text_len,
                                  const bt_cancel_token_t* cancel_token,
                                  bt_translation_result_t* out_result, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!session || !out_result || (!text && text_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_session_translate");
@@ -735,7 +750,7 @@ void bt_session_destroy(bt_session_t* session) {
 bt_status_t bt_stream_create(const bt_translator_t* translator, const char* source_lang,
                              const char* target_lang, const bt_stream_options_t* options,
                              bt_stream_t** out_stream, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!translator || !source_lang || !target_lang || !out_stream) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_stream_create");
@@ -764,7 +779,7 @@ bt_status_t bt_stream_create(const bt_translator_t* translator, const char* sour
 bt_status_t bt_session_create_stream(const bt_session_t* session,
                                      const bt_stream_options_t* options, bt_stream_t** out_stream,
                                      bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!session || !out_stream) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_session_create_stream");
@@ -793,7 +808,7 @@ bt_status_t bt_session_create_stream(const bt_session_t* session,
 bt_status_t bt_stream_push(bt_stream_t* stream, const char* chunk, size_t chunk_len,
                            const bt_cancel_token_t* cancel_token,
                            bt_translation_result_list_t* out_results, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!stream || !out_results || (!chunk && chunk_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_stream_push");
@@ -821,7 +836,7 @@ bt_status_t bt_stream_push(bt_stream_t* stream, const char* chunk, size_t chunk_
 
 bt_status_t bt_stream_finish(bt_stream_t* stream, const bt_cancel_token_t* cancel_token,
                              bt_translation_result_list_t* out_results, bt_error_t* out_error) {
-    clear_error_if_present(out_error);
+    init_error_if_present(out_error);
     if (!stream || !out_results) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_stream_finish");

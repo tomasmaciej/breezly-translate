@@ -28,14 +28,17 @@ class SentenceBuffer {
 
     void clear() noexcept;
     [[nodiscard]] std::size_t buffered_bytes() const noexcept {
-        return buffer_.size();
+        return buffer_.size() - read_offset_;
     }
 
    private:
+    void compact() noexcept;
+
     SentenceBufferConfig config_;
     std::shared_ptr<const ISentenceSegmenter> segmenter_;
     IncrementalUtf8Validator utf8_;
     std::string buffer_;
+    std::size_t read_offset_ = 0;
 };
 
 }  // namespace breezly

@@ -269,9 +269,11 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                 return fail(TranslationErrorCode::translation_failed,
                             "Engine output is not valid UTF-8");
             }
-            if (cache_enabled) {
-                cache->put(std::move(cache_key), output);
-            }
+        }
+
+        std::string engine_output_for_cache;
+        if (cache_enabled && !from_cache) {
+            engine_output_for_cache = output;
         }
 
         // Post-processing in reverse order: restore glossary terms, then placeholders.
@@ -300,6 +302,10 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         if (!is_valid_utf8(output)) {
             return fail(TranslationErrorCode::translation_failed,
                         "Restored output is not valid UTF-8");
+        }
+        // Populate cache only after restoration and output validations succeed.
+        if (cache_enabled && !from_cache) {
+            cache->put(std::move(cache_key), std::move(engine_output_for_cache));
         }
         return TranslationResult{std::move(output), std::move(pair), engine_id,
                                  model.model_id,    model.version,   from_cache};

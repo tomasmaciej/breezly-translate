@@ -219,6 +219,55 @@ void custom_segmenter() {
     CHECK(fin.value()[0].text == "three");
 }
 
+void large_unpunctuated_chunk_linear() {
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
+    auto stream = translator.create_stream({"en", "pl"}, {.max_buffer_bytes = 256}).value();
+
+    // 256 KB unpunctuated chunk must split in linear time without O(N^2) slowdown
+    std::string big;
+    big.reserve(256 * 1024);
+    for (int i = 0; i < 32768; ++i) {
+        big.append("word123 ");
+    }
+    auto res = stream.push(big);
+    CHECK(res && res.value().size() >= 1000);
+    CHECK(stream.buffered_bytes() <= 256);
+    auto fin = stream.finish();
+    CHECK(fin);
+}
+
+void buggy_or_throwing_segmenter() {
+    class MisalignedSegmenter final : public ISentenceSegmenter {
+       public:
+        std::vector<std::size_t> find_boundaries(std::string_view) const override {
+            return {1};  // Splits 2-byte UTF-8 'ć' (C4 87) mid-codepoint!
+        }
+    };
+    class ThrowingSegmenter final : public ISentenceSegmenter {
+       public:
+        std::vector<std::size_t> find_boundaries(std::string_view) const override {
+            throw std::runtime_error("segmenter boom");
+        }
+    };
+
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
+
+    auto s1 =
+        translator
+            .create_stream({"pl", "en"}, {.segmenter = std::make_shared<MisalignedSegmenter>()})
+            .value();
+    expect_error(s1.push("ć"), TranslationErrorCode::internal_error);
+    CHECK(s1.state() == StreamState::failed);
+
+    auto s2 =
+        translator.create_stream({"pl", "en"}, {.segmenter = std::make_shared<ThrowingSegmenter>()})
+            .value();
+    expect_error(s2.push("Hello. "), TranslationErrorCode::internal_error);
+    CHECK(s2.state() == StreamState::failed);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -230,6 +279,8 @@ int main(int argc, char** argv) {
         {"buffer_limit_and_forced_split", buffer_limit_and_forced_split},
         {"state_and_cancellation", state_and_cancellation},
         {"custom_segmenter", custom_segmenter},
+        {"large_unpunctuated_chunk_linear", large_unpunctuated_chunk_linear},
+        {"buggy_or_throwing_segmenter", buggy_or_throwing_segmenter},
     };
     if (argc != 2) {
         return 2;

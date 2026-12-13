@@ -170,6 +170,43 @@ void language_registry_and_aliases() {
     CHECK(session.translate("Cześć"));
 }
 
+void cache_no_poisoning() {
+    auto engine = std::make_shared<MockEngine>();
+    bool corrupt_next = true;
+    engine->state->on_translate = [&](const auto& req, auto) -> Result<EngineTranslationResult> {
+        if (corrupt_next) {
+            return EngineTranslationResult{"corrupted without token"};
+        }
+        return EngineTranslationResult{"OK:" + std::string(req.text)};
+    };
+
+    auto cache = std::make_shared<TranslationCache>();
+    Translator translator(engine, TranslatorConfig{.max_input_bytes = 1024, .max_output_bytes = 64},
+                          {}, cache);
+
+    TranslationOptions opts;
+    opts.placeholder_protection = PlaceholderProtectionOptions{};
+
+    // First call fails placeholder restoration -> must NOT poison cache
+    expect_error(translator.translate({"Hello {player}", {"en", "pl"}, opts}),
+                 TranslationErrorCode::placeholder_corrupted);
+    CHECK(cache->stats().entries == 0);
+
+    // Retry with healthy engine succeeds and populates cache
+    corrupt_next = false;
+    const auto ok = translator.translate({"Hello {player}", {"en", "pl"}, opts});
+    CHECK(ok && ok.value().text == "OK:Hello {player}" && !ok.value().from_cache);
+    CHECK(cache->stats().entries == 1);
+
+    // Output exceeding max_output_bytes must also NOT poison cache
+    engine->state->on_translate = [](const auto&, auto) -> Result<EngineTranslationResult> {
+        return EngineTranslationResult{std::string(128, 'x')};
+    };
+    expect_error(translator.translate({"Big", {"en", "pl"}}),
+                 TranslationErrorCode::translation_failed);
+    CHECK(cache->stats().entries == 1);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -179,6 +216,7 @@ int main(int argc, char** argv) {
         {"cache_with_placeholders_and_stream", cache_with_placeholders_and_stream},
         {"cache_concurrency", cache_concurrency},
         {"language_registry_and_aliases", language_registry_and_aliases},
+        {"cache_no_poisoning", cache_no_poisoning},
     };
     if (argc != 2) {
         return 2;

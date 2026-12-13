@@ -12,15 +12,15 @@ void hash_combine(std::size_t& seed, std::size_t value) noexcept {
 
 }  // namespace
 
-std::size_t TranslationCache::KeyHash::operator()(const TranslationCacheKey& k) const noexcept {
+std::size_t TranslationCache::KeyPtrHash::operator()(const TranslationCacheKey* k) const noexcept {
     std::size_t seed = 0;
     const std::hash<std::string> hasher;
-    hash_combine(seed, hasher(k.languages.source));
-    hash_combine(seed, hasher(k.languages.target));
-    hash_combine(seed, hasher(k.engine_id));
-    hash_combine(seed, hasher(k.model_id));
-    hash_combine(seed, hasher(k.model_version));
-    hash_combine(seed, hasher(k.prepared_text));
+    hash_combine(seed, hasher(k->languages.source));
+    hash_combine(seed, hasher(k->languages.target));
+    hash_combine(seed, hasher(k->engine_id));
+    hash_combine(seed, hasher(k->model_id));
+    hash_combine(seed, hasher(k->model_version));
+    hash_combine(seed, hasher(k->prepared_text));
     return seed;
 }
 
@@ -38,7 +38,7 @@ std::optional<std::string> TranslationCache::get(const TranslationCacheKey& key)
         ++misses_;
         return std::nullopt;
     }
-    const auto it = index_.find(key);
+    const auto it = index_.find(&key);
     if (it == index_.end()) {
         ++misses_;
         return std::nullopt;
@@ -57,7 +57,7 @@ void TranslationCache::put(TranslationCacheKey key, std::string translated_text)
     if (entry_bytes > config_.max_bytes) {
         return;
     }
-    const auto existing = index_.find(key);
+    const auto existing = index_.find(&key);
     if (existing != index_.end()) {
         current_bytes_ -= existing->second->approx_bytes;
         existing->second->value = std::move(translated_text);
@@ -68,7 +68,12 @@ void TranslationCache::put(TranslationCacheKey key, std::string translated_text)
         return;
     }
     lru_.push_front(Entry{std::move(key), std::move(translated_text), entry_bytes});
-    index_.emplace(lru_.front().key, lru_.begin());
+    try {
+        index_.emplace(&lru_.front().key, lru_.begin());
+    } catch (...) {
+        lru_.pop_front();
+        throw;
+    }
     current_bytes_ += entry_bytes;
     evict_if_needed();
 }
@@ -96,7 +101,7 @@ void TranslationCache::evict_if_needed() {
            (lru_.size() > config_.max_entries || current_bytes_ > config_.max_bytes)) {
         const auto& back = lru_.back();
         current_bytes_ -= back.approx_bytes;
-        index_.erase(back.key);
+        index_.erase(&back.key);
         lru_.pop_back();
         ++evictions_;
     }

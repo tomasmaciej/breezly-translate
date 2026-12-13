@@ -1,5 +1,6 @@
 #include "breezly/engines/mlkit/mlkit_engine.hpp"
 
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -82,12 +83,26 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
             return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
                                     "google_mlkit"};
         }
-        std::string buffer(text.size() * 2 + 64, '\0');
+        constexpr std::size_t kMaxCallbackOutputBytes = 16 * 1024 * 1024;
+        std::size_t capacity = 64;
+        if (text.size() <= (kMaxCallbackOutputBytes - 64) / 2) {
+            capacity = text.size() * 2 + 64;
+        } else {
+            capacity = kMaxCallbackOutputBytes;
+        }
+        std::string buffer(capacity, '\0');
         std::size_t written = 0;
         int rc = state_->vtable.translate(state_->vtable.user_data, mlkit_pair.source.c_str(),
                                           mlkit_pair.target.c_str(), text.data(), text.size(),
                                           buffer.data(), buffer.size(), &written);
         if (rc == -2 && written >= buffer.size()) {
+            if (written >= kMaxCallbackOutputBytes ||
+                written == std::numeric_limits<std::size_t>::max()) {
+                return TranslationError{TranslationErrorCode::translation_failed,
+                                        "ML Kit platform bridge requested output exceeding safety "
+                                        "limit",
+                                        "google_mlkit"};
+            }
             buffer.resize(written + 1, '\0');
             std::size_t retry_written = 0;
             rc = state_->vtable.translate(state_->vtable.user_data, mlkit_pair.source.c_str(),
@@ -187,9 +202,13 @@ Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(MlKitCBridgeVt
                                 "translate callbacks",
                                 "google_mlkit"};
     }
+    auto destroy_cb = vtable.destroy_user_data;
+    vtable.destroy_user_data = nullptr;
     auto state = std::make_shared<CBridgeState>(vtable);
-    return std::shared_ptr<IMlKitPlatformBridge>(
-        std::make_shared<CCallbackMlKitBridge>(std::move(state)));
+    auto bridge = std::make_shared<CCallbackMlKitBridge>(state);
+    // Commit ownership of user_data only after all allocations succeed.
+    state->vtable.destroy_user_data = destroy_cb;
+    return std::shared_ptr<IMlKitPlatformBridge>(std::move(bridge));
 }
 
 MlKitEngine::MlKitEngine(std::shared_ptr<IMlKitPlatformBridge> bridge, std::string engine_id,

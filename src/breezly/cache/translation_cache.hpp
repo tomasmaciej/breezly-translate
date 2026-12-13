@@ -57,8 +57,14 @@ class TranslationCache {
     }
 
    private:
-    struct KeyHash {
-        std::size_t operator()(const TranslationCacheKey& k) const noexcept;
+    struct KeyPtrHash {
+        std::size_t operator()(const TranslationCacheKey* k) const noexcept;
+    };
+
+    struct KeyPtrEqual {
+        bool operator()(const TranslationCacheKey* a, const TranslationCacheKey* b) const noexcept {
+            return *a == *b;
+        }
     };
 
     struct Entry {
@@ -74,7 +80,9 @@ class TranslationCache {
     TranslationCacheConfig config_;
     mutable std::mutex mutex_;
     std::list<Entry> lru_;
-    std::unordered_map<TranslationCacheKey, std::list<Entry>::iterator, KeyHash> index_;
+    std::unordered_map<const TranslationCacheKey*, std::list<Entry>::iterator, KeyPtrHash,
+                       KeyPtrEqual>
+        index_;
     std::size_t current_bytes_ = 0;
     std::uint64_t hits_ = 0;
     std::uint64_t misses_ = 0;
