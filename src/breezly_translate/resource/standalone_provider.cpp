@@ -12,8 +12,8 @@ struct StandaloneModelProvider::State {
     std::mutex mutex;
     std::condition_variable_any available;
     bool busy = false;
-    // Declare backend before model so model is destroyed first.
-    std::shared_ptr<ITranslationBackend> backend;
+    // Declare engine before model so model is destroyed first.
+    std::shared_ptr<ITranslationEngine> engine;
     std::unique_ptr<ITranslationModel> model;
     std::string model_id;
     std::string version;
@@ -38,14 +38,14 @@ StandaloneModelProvider::StandaloneModelProvider() : state_(std::make_shared<Sta
 StandaloneModelProvider::~StandaloneModelProvider() = default;
 
 Result<ModelLease> StandaloneModelProvider::acquire(
-    const std::shared_ptr<ITranslationBackend>& backend, const ModelDescriptor& descriptor,
+    const std::shared_ptr<ITranslationEngine>& engine, const ModelDescriptor& descriptor,
     std::stop_token stop) {
     const auto fail = [&](TranslationErrorCode code, const char* message) -> Result<ModelLease> {
-        return TranslationError{code, message, descriptor.backend_id};
+        return TranslationError{code, message, descriptor.engine_id};
     };
-    if (!backend || descriptor.model_id.empty() || descriptor.version.empty() ||
-        descriptor.backend_id.empty() || descriptor.max_concurrency == 0) {
-        return fail(TranslationErrorCode::invalid_argument, "Invalid backend or model descriptor");
+    if (!engine || descriptor.model_id.empty() || descriptor.version.empty() ||
+        descriptor.engine_id.empty() || descriptor.max_concurrency == 0) {
+        return fail(TranslationErrorCode::invalid_argument, "Invalid engine or model descriptor");
     }
     if (stop.stop_requested()) {
         return fail(TranslationErrorCode::cancelled, "Model acquisition cancelled");
@@ -64,14 +64,14 @@ Result<ModelLease> StandaloneModelProvider::acquire(
             permit->armed = true;
         }
         // Exclusive access until permit destruction; no mutex held during engine calls.
-        if (!state->model || state->backend != backend || state->model_id != descriptor.model_id ||
+        if (!state->model || state->engine != engine || state->model_id != descriptor.model_id ||
             state->version != descriptor.version) {
             state->model.reset();
-            state->backend.reset();
+            state->engine.reset();
             if (stop.stop_requested()) {
                 return fail(TranslationErrorCode::cancelled, "Model acquisition cancelled");
             }
-            auto loaded = backend->load_model(descriptor, stop);
+            auto loaded = engine->load_model(descriptor, stop);
             if (!loaded) {
                 return std::move(loaded).error();
             }
@@ -80,11 +80,11 @@ Result<ModelLease> StandaloneModelProvider::acquire(
             }
             if (!loaded.value()) {
                 return fail(TranslationErrorCode::model_load_failed,
-                            "Backend returned a null model");
+                            "Engine returned a null model");
             }
             state->model_id = descriptor.model_id;
             state->version = descriptor.version;
-            state->backend = backend;
+            state->engine = engine;
             state->model = std::move(loaded).value();
         }
         if (stop.stop_requested()) {

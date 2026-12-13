@@ -17,7 +17,7 @@ std::size_t TranslationCache::KeyHash::operator()(const TranslationCacheKey& k) 
     const std::hash<std::string> hasher;
     hash_combine(seed, hasher(k.languages.source));
     hash_combine(seed, hasher(k.languages.target));
-    hash_combine(seed, hasher(k.backend_id));
+    hash_combine(seed, hasher(k.engine_id));
     hash_combine(seed, hasher(k.model_id));
     hash_combine(seed, hasher(k.model_version));
     hash_combine(seed, hasher(k.prepared_text));
@@ -28,7 +28,7 @@ TranslationCache::TranslationCache(TranslationCacheConfig config) : config_(conf
 
 std::size_t TranslationCache::estimate_bytes(const TranslationCacheKey& key,
                                              const std::string& value) noexcept {
-    return key.languages.source.size() + key.languages.target.size() + key.backend_id.size() +
+    return key.languages.source.size() + key.languages.target.size() + key.engine_id.size() +
            key.model_id.size() + key.model_version.size() + key.prepared_text.size() + value.size();
 }
 

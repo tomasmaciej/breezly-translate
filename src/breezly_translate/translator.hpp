@@ -17,7 +17,7 @@ namespace breezly_translate {
 // Immutable configuration. Concurrent translate() calls are supported subject to port contracts.
 class Translator {
    public:
-    explicit Translator(std::shared_ptr<ITranslationBackend> backend, TranslatorConfig config = {},
+    explicit Translator(std::shared_ptr<ITranslationEngine> engine, TranslatorConfig config = {},
                         std::shared_ptr<IModelProvider> provider = {},
                         std::shared_ptr<TranslationCache> cache = {},
                         std::shared_ptr<const LanguageRegistry> registry = {},
@@ -51,7 +51,7 @@ class Translator {
    private:
     Result<LanguagePair> resolve_requested_pair(const LanguagePair& languages) const;
 
-    std::shared_ptr<ITranslationBackend> backend_;
+    std::shared_ptr<ITranslationEngine> engine_;
     TranslatorConfig config_;
     std::shared_ptr<IModelProvider> provider_;
     std::shared_ptr<TranslationCache> cache_;

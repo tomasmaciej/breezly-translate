@@ -17,7 +17,7 @@ typedef struct mock_ctx {
     int calls;
     int destroyed;
     bool drop_output;
-    bool fail_backend;
+    bool fail_engine;
     const char* prefix;
 } mock_ctx_t;
 
@@ -34,7 +34,7 @@ static bt_status_t mock_translate(void* user_data, const char* text, size_t text
     (void)src;
     (void)dst;
     ctx->calls++;
-    if (ctx->fail_backend) {
+    if (ctx->fail_engine) {
         return BT_ERR_TRANSLATION_FAILED;
     }
     if (ctx->drop_output) {
@@ -71,22 +71,22 @@ static void mock_destroy(void* user_data) {
     }
 }
 
-static bt_backend_t* make_mock_backend(mock_ctx_t* ctx) {
-    bt_backend_vtable_t vtable;
+static bt_engine_t* make_mock_engine(mock_ctx_t* ctx) {
+    bt_engine_vtable_t vtable;
     memset(&vtable, 0, sizeof(vtable));
-    vtable.backend_id = "c-mock";
+    vtable.engine_id = "c-mock";
     vtable.model_version = "2";
     vtable.supports = mock_supports;
     vtable.translate = mock_translate;
     vtable.destroy_user_data = mock_destroy;
     vtable.user_data = ctx;
 
-    bt_backend_t* backend = NULL;
+    bt_engine_t* engine = NULL;
     bt_error_t err = {0};
-    CHECK(bt_backend_create(&vtable, &backend, &err) == BT_OK);
-    CHECK(backend != NULL);
+    CHECK(bt_engine_create(&vtable, &engine, &err) == BT_OK);
+    CHECK(engine != NULL);
     bt_error_clear(&err);
-    return backend;
+    return engine;
 }
 
 static void test_basic_and_version(void) {
@@ -94,13 +94,13 @@ static void test_basic_and_version(void) {
 
     mock_ctx_t ctx = {0};
     ctx.prefix = "PL:";
-    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_engine_t* engine = make_mock_engine(&ctx);
 
     bt_translator_t* translator = NULL;
     bt_error_t err = {0};
-    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
-    /* Backend handle can be destroyed safely while translator still holds shared ownership. */
-    bt_backend_destroy(backend);
+    CHECK(bt_translator_create(engine, NULL, NULL, &translator, &err) == BT_OK);
+    /* Engine handle can be destroyed safely while translator still holds shared ownership. */
+    bt_engine_destroy(engine);
     CHECK(ctx.destroyed == 0);
 
     bt_translation_result_t res = {0};
@@ -108,7 +108,7 @@ static void test_basic_and_version(void) {
     CHECK(strcmp(res.text, "PL:Hello") == 0);
     CHECK(strcmp(res.source_language, "en") == 0);
     CHECK(strcmp(res.target_language, "pl") == 0);
-    CHECK(strcmp(res.backend_id, "c-mock") == 0);
+    CHECK(strcmp(res.engine_id, "c-mock") == 0);
     CHECK(strcmp(res.model_id, "en-pl") == 0);
     CHECK(strcmp(res.model_version, "2") == 0);
     CHECK(!res.from_cache);
@@ -127,11 +127,11 @@ static void test_basic_and_version(void) {
 
 static void test_validation_and_errors(void) {
     mock_ctx_t ctx = {0};
-    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_engine_t* engine = make_mock_engine(&ctx);
     bt_translator_t* translator = NULL;
     bt_error_t err = {0};
-    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
-    bt_backend_destroy(backend);
+    CHECK(bt_translator_create(engine, NULL, NULL, &translator, &err) == BT_OK);
+    bt_engine_destroy(engine);
 
     bt_translation_result_t res = {0};
     CHECK(bt_translator_translate(NULL, "Hi", 2, "en", "pl", NULL, &res, &err) ==
@@ -143,10 +143,10 @@ static void test_validation_and_errors(void) {
     CHECK(bt_translator_translate(translator, "Hi", 2, "en", "ja", NULL, &res, &err) ==
           BT_ERR_UNSUPPORTED_LANGUAGE_PAIR);
 
-    ctx.fail_backend = true;
+    ctx.fail_engine = true;
     CHECK(bt_translator_translate(translator, "Hi", 2, "en", "pl", NULL, &res, &err) ==
           BT_ERR_TRANSLATION_FAILED);
-    CHECK(strcmp(err.backend_id, "c-mock") == 0);
+    CHECK(strcmp(err.engine_id, "c-mock") == 0);
 
     bt_error_clear(&err);
     bt_translator_destroy(translator);
@@ -154,11 +154,11 @@ static void test_validation_and_errors(void) {
 
 static void test_glossary_and_placeholders(void) {
     mock_ctx_t ctx = {0};
-    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_engine_t* engine = make_mock_engine(&ctx);
     bt_translator_t* translator = NULL;
     bt_error_t err = {0};
-    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
-    bt_backend_destroy(backend);
+    CHECK(bt_translator_create(engine, NULL, NULL, &translator, &err) == BT_OK);
+    bt_engine_destroy(engine);
 
     bt_glossary_t* glossary = NULL;
     CHECK(bt_glossary_create("EN", "PL", &glossary, &err) == BT_OK);
@@ -176,11 +176,11 @@ static void test_glossary_and_placeholders(void) {
     CHECK(strcmp(res.text, "Give Mikstura Many to {player_name} at NPC_001.") == 0);
     bt_translation_result_free(&res);
 
-    /* Backend corrupts placeholder -> BT_ERR_PLACEHOLDER_CORRUPTED */
+    /* Engine corrupts placeholder -> BT_ERR_PLACEHOLDER_CORRUPTED */
     ctx.drop_output = true;
     CHECK(bt_translator_translate(translator, input, strlen(input), "en", "pl", &opts, &res,
                                   &err) == BT_ERR_PLACEHOLDER_CORRUPTED);
-    CHECK(strcmp(err.backend_id, "c-mock") == 0);
+    CHECK(strcmp(err.engine_id, "c-mock") == 0);
 
     bt_error_clear(&err);
     bt_glossary_destroy(glossary);
@@ -190,7 +190,7 @@ static void test_glossary_and_placeholders(void) {
 static void test_cache_and_session(void) {
     mock_ctx_t ctx = {0};
     ctx.prefix = "TR:";
-    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_engine_t* engine = make_mock_engine(&ctx);
 
     bt_cache_config_t cache_cfg = bt_cache_config_default();
     cache_cfg.max_entries = 16;
@@ -199,8 +199,8 @@ static void test_cache_and_session(void) {
     CHECK(bt_cache_create(&cache_cfg, &cache, &err) == BT_OK);
 
     bt_translator_t* translator = NULL;
-    CHECK(bt_translator_create(backend, NULL, cache, &translator, &err) == BT_OK);
-    bt_backend_destroy(backend);
+    CHECK(bt_translator_create(engine, NULL, cache, &translator, &err) == BT_OK);
+    bt_engine_destroy(engine);
 
     bt_translation_options_t opts = bt_translation_options_default();
     opts.placeholder_protection.enabled = true;
@@ -233,11 +233,11 @@ static void test_cache_and_session(void) {
 
 static void test_streaming_and_cancellation(void) {
     mock_ctx_t ctx = {0};
-    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_engine_t* engine = make_mock_engine(&ctx);
     bt_translator_t* translator = NULL;
     bt_error_t err = {0};
-    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
-    bt_backend_destroy(backend);
+    CHECK(bt_translator_create(engine, NULL, NULL, &translator, &err) == BT_OK);
+    bt_engine_destroy(engine);
 
     bt_stream_t* stream = NULL;
     CHECK(bt_stream_create(translator, "pl", "en", NULL, &stream, &err) == BT_OK);

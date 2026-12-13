@@ -70,8 +70,8 @@ Result<LanguageTag> LanguageRegistry::register_alias(std::string_view alias,
     return canonical;
 }
 
-Result<LanguageRegistry> LanguageRegistry::from_backend(
-    const ITranslationBackend& backend, const std::vector<LanguagePair>& candidate_pairs) {
+Result<LanguageRegistry> LanguageRegistry::from_engine(
+    const ITranslationEngine& engine, const std::vector<LanguagePair>& candidate_pairs) {
     LanguageRegistry registry;
     for (const auto& candidate : candidate_pairs) {
         auto src = normalize_language_tag(candidate.source);
@@ -83,7 +83,7 @@ Result<LanguageRegistry> LanguageRegistry::from_backend(
             return std::move(dst).error();
         }
         LanguagePair normalized{std::move(src).value(), std::move(dst).value()};
-        if (backend.supports(normalized)) {
+        if (engine.supports(normalized)) {
             auto reg = registry.register_pair(normalized);
             if (!reg) {
                 return std::move(reg).error();

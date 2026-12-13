@@ -10,13 +10,13 @@
 
 namespace breezly_translate {
 
-struct BackendDescriptor {
-    std::string backend_id;
+struct EngineDescriptor {
+    std::string engine_id;
 };
 
 struct ModelDescriptor {
     std::string model_id;
-    std::string backend_id;
+    std::string engine_id;
     std::string version;
     std::vector<LanguagePair> supported_pairs;
     std::optional<std::size_t> resident_memory_bytes;

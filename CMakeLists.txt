@@ -68,7 +68,7 @@ if(BUILD_TESTING)
     add_executable(breezly_translate_tests tests/translation_tests.cpp)
     target_link_libraries(breezly_translate_tests PRIVATE BreezlyTranslate::Core)
     breezly_translate_warnings(breezly_translate_tests)
-    foreach(test_name IN ITEMS basic validation utf8 language limits unsupported backend_errors
+    foreach(test_name IN ITEMS basic validation utf8 language limits unsupported engine_errors
             cancellation reuse switch_model lease_lifetime lease_move concurrency waiting_cancel
             retry_failure output_validation provider_injection identity exception_release)
         add_test(NAME breezly_translate_${test_name} COMMAND breezly_translate_tests ${test_name})

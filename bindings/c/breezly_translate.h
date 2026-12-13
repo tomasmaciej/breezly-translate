@@ -30,7 +30,7 @@ typedef enum bt_status {
     BT_ERR_INVALID_ARGUMENT = 1,
     BT_ERR_INVALID_UTF8 = 2,
     BT_ERR_UNSUPPORTED_LANGUAGE_PAIR = 3,
-    BT_ERR_BACKEND_UNAVAILABLE = 4,
+    BT_ERR_ENGINE_UNAVAILABLE = 4,
     BT_ERR_MODEL_NOT_FOUND = 5,
     BT_ERR_MODEL_LOAD_FAILED = 6,
     BT_ERR_INSUFFICIENT_MEMORY = 7,
@@ -54,10 +54,10 @@ typedef enum bt_stream_state {
 typedef struct bt_error {
     bt_status_t status;
     char* message;
-    char* backend_id;
+    char* engine_id;
 } bt_error_t;
 
-typedef struct bt_backend bt_backend_t;
+typedef struct bt_engine bt_engine_t;
 typedef struct bt_glossary bt_glossary_t;
 typedef struct bt_cache bt_cache_t;
 typedef struct bt_translator bt_translator_t;
@@ -108,7 +108,7 @@ typedef struct bt_translation_result {
     char* text;
     char* source_language;
     char* target_language;
-    char* backend_id;
+    char* engine_id;
     char* model_id;
     char* model_version;
     bool from_cache;
@@ -125,30 +125,30 @@ typedef struct bt_translation_result_list {
     size_t count;
 } bt_translation_result_list_t;
 
-/* Callback signatures for custom C backends. */
-typedef bool (*bt_backend_supports_fn)(void* user_data, const char* source_lang,
-                                       const char* target_lang);
+/* Callback signatures for custom C engines. */
+typedef bool (*bt_engine_supports_fn)(void* user_data, const char* source_lang,
+                                      const char* target_lang);
 
 /* Writes UTF-8 output into out_buffer (capacity out_capacity including NUL).
  * On success, writes required byte length (excluding NUL) to *out_written and returns BT_OK.
  * If out_buffer is NULL or out_capacity is too small, sets *out_written to required size
  * (excluding NUL) and returns BT_ERR_INSUFFICIENT_MEMORY so the adapter can grow and retry. */
-typedef bt_status_t (*bt_backend_translate_fn)(void* user_data, const char* text, size_t text_len,
-                                               const char* source_lang, const char* target_lang,
-                                               char* out_buffer, size_t out_capacity,
-                                               size_t* out_written);
+typedef bt_status_t (*bt_engine_translate_fn)(void* user_data, const char* text, size_t text_len,
+                                              const char* source_lang, const char* target_lang,
+                                              char* out_buffer, size_t out_capacity,
+                                              size_t* out_written);
 
-typedef void (*bt_backend_destroy_fn)(void* user_data);
+typedef void (*bt_engine_destroy_fn)(void* user_data);
 
-typedef struct bt_backend_vtable {
-    const char* backend_id;
+typedef struct bt_engine_vtable {
+    const char* engine_id;
     const char* model_version;
     size_t max_input_bytes; /* 0 = unlimited */
-    bt_backend_supports_fn supports;
-    bt_backend_translate_fn translate;
-    bt_backend_destroy_fn destroy_user_data;
+    bt_engine_supports_fn supports;
+    bt_engine_translate_fn translate;
+    bt_engine_destroy_fn destroy_user_data;
     void* user_data;
-} bt_backend_vtable_t;
+} bt_engine_vtable_t;
 
 /* Version & defaults */
 BT_API const char* bt_version_string(void);
@@ -175,10 +175,10 @@ BT_API void bt_cancel_token_cancel(bt_cancel_token_t* token);
 BT_API bool bt_cancel_token_is_cancelled(const bt_cancel_token_t* token);
 BT_API void bt_cancel_token_destroy(bt_cancel_token_t* token);
 
-/* Custom C backend */
-BT_API bt_status_t bt_backend_create(const bt_backend_vtable_t* vtable, bt_backend_t** out_backend,
-                                     bt_error_t* out_error);
-BT_API void bt_backend_destroy(bt_backend_t* backend);
+/* Custom C engine */
+BT_API bt_status_t bt_engine_create(const bt_engine_vtable_t* vtable, bt_engine_t** out_engine,
+                                    bt_error_t* out_error);
+BT_API void bt_engine_destroy(bt_engine_t* engine);
 
 /* Glossary */
 BT_API bt_status_t bt_glossary_create(const char* source_lang, const char* target_lang,
@@ -197,7 +197,7 @@ BT_API bt_cache_stats_t bt_cache_stats(const bt_cache_t* cache);
 BT_API void bt_cache_destroy(bt_cache_t* cache);
 
 /* Translator */
-BT_API bt_status_t bt_translator_create(const bt_backend_t* backend,
+BT_API bt_status_t bt_translator_create(const bt_engine_t* engine,
                                         const bt_translator_config_t* config,
                                         const bt_cache_t* cache, bt_translator_t** out_translator,
                                         bt_error_t* out_error);

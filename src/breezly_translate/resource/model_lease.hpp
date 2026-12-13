@@ -3,7 +3,7 @@
 #include <memory>
 #include <utility>
 
-#include "breezly_translate/backend/translation_model.hpp"
+#include "breezly_translate/engine/translation_model.hpp"
 
 namespace breezly_translate {
 

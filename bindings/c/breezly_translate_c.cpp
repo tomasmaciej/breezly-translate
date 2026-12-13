@@ -10,12 +10,12 @@
 #include <vector>
 
 #include "breezly_translate.h"
-#include "breezly_translate/backend/translation_backend.hpp"
 #include "breezly_translate/cache/translation_cache.hpp"
+#include "breezly_translate/engine/translation_engine.hpp"
 #include "breezly_translate/translator.hpp"
 
-struct bt_backend {
-    std::shared_ptr<breezly_translate::ITranslationBackend> impl;
+struct bt_engine {
+    std::shared_ptr<breezly_translate::ITranslationEngine> impl;
 };
 
 struct bt_glossary {
@@ -68,8 +68,8 @@ bt_status_t to_c_status(TranslationErrorCode code) noexcept {
             return BT_ERR_UNSUPPORTED_LANGUAGE;
         case TranslationErrorCode::unsupported_language_pair:
             return BT_ERR_UNSUPPORTED_LANGUAGE_PAIR;
-        case TranslationErrorCode::backend_unavailable:
-            return BT_ERR_BACKEND_UNAVAILABLE;
+        case TranslationErrorCode::engine_unavailable:
+            return BT_ERR_ENGINE_UNAVAILABLE;
         case TranslationErrorCode::model_not_found:
             return BT_ERR_MODEL_NOT_FOUND;
         case TranslationErrorCode::model_load_failed:
@@ -104,8 +104,8 @@ TranslationErrorCode from_c_status(bt_status_t status) noexcept {
             return TranslationErrorCode::unsupported_language;
         case BT_ERR_UNSUPPORTED_LANGUAGE_PAIR:
             return TranslationErrorCode::unsupported_language_pair;
-        case BT_ERR_BACKEND_UNAVAILABLE:
-            return TranslationErrorCode::backend_unavailable;
+        case BT_ERR_ENGINE_UNAVAILABLE:
+            return TranslationErrorCode::engine_unavailable;
         case BT_ERR_MODEL_NOT_FOUND:
             return TranslationErrorCode::model_not_found;
         case BT_ERR_MODEL_LOAD_FAILED:
@@ -132,18 +132,18 @@ TranslationErrorCode from_c_status(bt_status_t status) noexcept {
 }
 
 bt_status_t set_error(bt_error_t* out_error, bt_status_t status, std::string_view message,
-                      std::string_view backend_id = {}) noexcept {
+                      std::string_view engine_id = {}) noexcept {
     if (out_error) {
         bt_error_clear(out_error);
         out_error->status = status;
         out_error->message = dup_string(message);
-        out_error->backend_id = dup_string(backend_id);
+        out_error->engine_id = dup_string(engine_id);
     }
     return status;
 }
 
 bt_status_t set_error(bt_error_t* out_error, const TranslationError& err) noexcept {
-    return set_error(out_error, to_c_status(err.code), err.message, err.backend_id);
+    return set_error(out_error, to_c_status(err.code), err.message, err.engine_id);
 }
 
 void clear_error_if_present(bt_error_t* out_error) noexcept {
@@ -182,11 +182,11 @@ bool fill_c_result(const TranslationResult& src, bt_translation_result_t* dst) n
     dst->text = dup_string(src.text);
     dst->source_language = dup_string(src.languages.source);
     dst->target_language = dup_string(src.languages.target);
-    dst->backend_id = dup_string(src.backend_id);
+    dst->engine_id = dup_string(src.engine_id);
     dst->model_id = dup_string(src.model_id);
     dst->model_version = dup_string(src.model_version);
     dst->from_cache = src.from_cache;
-    if (!dst->text || !dst->source_language || !dst->target_language || !dst->backend_id ||
+    if (!dst->text || !dst->source_language || !dst->target_language || !dst->engine_id ||
         !dst->model_id || !dst->model_version) {
         bt_translation_result_free(dst);
         return false;
@@ -220,16 +220,16 @@ bool fill_c_result_list(const std::vector<TranslationResult>& src,
     return true;
 }
 
-struct CallbackBackendState {
-    std::string backend_id;
+struct CallbackEngineState {
+    std::string engine_id;
     std::string model_version;
     std::optional<std::size_t> max_input_bytes;
-    bt_backend_supports_fn supports = nullptr;
-    bt_backend_translate_fn translate = nullptr;
-    bt_backend_destroy_fn destroy_user_data = nullptr;
+    bt_engine_supports_fn supports = nullptr;
+    bt_engine_translate_fn translate = nullptr;
+    bt_engine_destroy_fn destroy_user_data = nullptr;
     void* user_data = nullptr;
 
-    ~CallbackBackendState() {
+    ~CallbackEngineState() {
         if (destroy_user_data) {
             destroy_user_data(user_data);
         }
@@ -238,14 +238,13 @@ struct CallbackBackendState {
 
 class CallbackModel final : public ITranslationModel {
    public:
-    explicit CallbackModel(std::shared_ptr<CallbackBackendState> state)
-        : state_(std::move(state)) {}
+    explicit CallbackModel(std::shared_ptr<CallbackEngineState> state) : state_(std::move(state)) {}
 
-    Result<BackendTranslationResult> translate(const BackendTranslationRequest& request,
-                                               std::stop_token stop) override {
+    Result<EngineTranslationResult> translate(const EngineTranslationRequest& request,
+                                              std::stop_token stop) override {
         if (stop.stop_requested()) {
             return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
-                                    state_->backend_id};
+                                    state_->engine_id};
         }
         std::size_t capacity = request.text.size() * 2 + 64;
         std::string buffer(capacity, '\0');
@@ -267,29 +266,29 @@ class CallbackModel final : public ITranslationModel {
         }
 
         if (status != BT_OK) {
-            return TranslationError{from_c_status(status), "C callback backend returned error",
-                                    state_->backend_id};
+            return TranslationError{from_c_status(status), "C callback engine returned error",
+                                    state_->engine_id};
         }
         if (written > buffer.size()) {
             return TranslationError{TranslationErrorCode::internal_error,
-                                    "C callback backend reported invalid output length",
-                                    state_->backend_id};
+                                    "C callback engine reported invalid output length",
+                                    state_->engine_id};
         }
         buffer.resize(written);
-        return BackendTranslationResult{std::move(buffer)};
+        return EngineTranslationResult{std::move(buffer)};
     }
 
    private:
-    std::shared_ptr<CallbackBackendState> state_;
+    std::shared_ptr<CallbackEngineState> state_;
 };
 
-class CallbackBackend final : public ITranslationBackend {
+class CallbackEngine final : public ITranslationEngine {
    public:
-    explicit CallbackBackend(std::shared_ptr<CallbackBackendState> state)
+    explicit CallbackEngine(std::shared_ptr<CallbackEngineState> state)
         : state_(std::move(state)) {}
 
-    BackendDescriptor descriptor() const override {
-        return {state_->backend_id};
+    EngineDescriptor descriptor() const override {
+        return {state_->engine_id};
     }
 
     bool supports(const LanguagePair& languages) const override {
@@ -300,11 +299,11 @@ class CallbackBackend final : public ITranslationBackend {
     Result<ModelDescriptor> resolve_model(const LanguagePair& languages) const override {
         if (!supports(languages)) {
             return TranslationError{TranslationErrorCode::unsupported_language_pair,
-                                    "Backend does not support pair", state_->backend_id};
+                                    "Engine does not support pair", state_->engine_id};
         }
         ModelDescriptor desc;
         desc.model_id = languages.source + "-" + languages.target;
-        desc.backend_id = state_->backend_id;
+        desc.engine_id = state_->engine_id;
         desc.version = state_->model_version;
         desc.supported_pairs = {languages};
         desc.max_input_bytes = state_->max_input_bytes;
@@ -315,13 +314,13 @@ class CallbackBackend final : public ITranslationBackend {
                                                           std::stop_token stop) override {
         if (stop.stop_requested()) {
             return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
-                                    state_->backend_id};
+                                    state_->engine_id};
         }
         return std::unique_ptr<ITranslationModel>(std::make_unique<CallbackModel>(state_));
     }
 
    private:
-    std::shared_ptr<CallbackBackendState> state_;
+    std::shared_ptr<CallbackEngineState> state_;
 };
 
 }  // namespace
@@ -376,10 +375,10 @@ void bt_error_clear(bt_error_t* error) {
         return;
     }
     std::free(error->message);
-    std::free(error->backend_id);
+    std::free(error->engine_id);
     error->status = BT_OK;
     error->message = nullptr;
-    error->backend_id = nullptr;
+    error->engine_id = nullptr;
 }
 
 void bt_translation_result_free(bt_translation_result_t* result) {
@@ -389,7 +388,7 @@ void bt_translation_result_free(bt_translation_result_t* result) {
     std::free(result->text);
     std::free(result->source_language);
     std::free(result->target_language);
-    std::free(result->backend_id);
+    std::free(result->engine_id);
     std::free(result->model_id);
     std::free(result->model_version);
     std::memset(result, 0, sizeof(*result));
@@ -472,18 +471,18 @@ void bt_cancel_token_destroy(bt_cancel_token_t* token) {
     delete token;
 }
 
-bt_status_t bt_backend_create(const bt_backend_vtable_t* vtable, bt_backend_t** out_backend,
-                              bt_error_t* out_error) {
+bt_status_t bt_engine_create(const bt_engine_vtable_t* vtable, bt_engine_t** out_engine,
+                             bt_error_t* out_error) {
     clear_error_if_present(out_error);
-    if (!vtable || !out_backend || !vtable->backend_id || vtable->backend_id[0] == '\0' ||
+    if (!vtable || !out_engine || !vtable->engine_id || vtable->engine_id[0] == '\0' ||
         !vtable->supports || !vtable->translate) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
-                         "Invalid backend vtable or null output pointer");
+                         "Invalid engine vtable or null output pointer");
     }
-    *out_backend = nullptr;
+    *out_engine = nullptr;
     try {
-        auto state = std::make_shared<CallbackBackendState>();
-        state->backend_id = vtable->backend_id;
+        auto state = std::make_shared<CallbackEngineState>();
+        state->engine_id = vtable->engine_id;
         state->model_version = (vtable->model_version && vtable->model_version[0] != '\0')
                                    ? vtable->model_version
                                    : "1";
@@ -495,18 +494,18 @@ bt_status_t bt_backend_create(const bt_backend_vtable_t* vtable, bt_backend_t** 
         state->destroy_user_data = vtable->destroy_user_data;
         state->user_data = vtable->user_data;
 
-        auto backend = std::make_shared<CallbackBackend>(std::move(state));
-        *out_backend = new bt_backend{std::move(backend)};
+        auto engine = std::make_shared<CallbackEngine>(std::move(state));
+        *out_engine = new bt_engine{std::move(engine)};
         return BT_OK;
     } catch (const std::bad_alloc&) {
-        return set_error(out_error, BT_ERR_INSUFFICIENT_MEMORY, "Failed to allocate backend");
+        return set_error(out_error, BT_ERR_INSUFFICIENT_MEMORY, "Failed to allocate engine");
     } catch (...) {
-        return set_error(out_error, BT_ERR_INTERNAL_ERROR, "Unexpected error creating backend");
+        return set_error(out_error, BT_ERR_INTERNAL_ERROR, "Unexpected error creating engine");
     }
 }
 
-void bt_backend_destroy(bt_backend_t* backend) {
-    delete backend;
+void bt_engine_destroy(bt_engine_t* engine) {
+    delete engine;
 }
 
 bt_status_t bt_glossary_create(const char* source_lang, const char* target_lang,
@@ -613,7 +612,7 @@ void bt_cache_destroy(bt_cache_t* cache) {
     delete cache;
 }
 
-bt_status_t bt_translator_create(const bt_backend_t* backend, const bt_translator_config_t* config,
+bt_status_t bt_translator_create(const bt_engine_t* engine, const bt_translator_config_t* config,
                                  const bt_cache_t* cache, bt_translator_t** out_translator,
                                  bt_error_t* out_error) {
     clear_error_if_present(out_error);
@@ -627,10 +626,10 @@ bt_status_t bt_translator_create(const bt_backend_t* backend, const bt_translato
             cpp_cfg.max_input_bytes = config->max_input_bytes;
             cpp_cfg.max_output_bytes = config->max_output_bytes;
         }
-        std::shared_ptr<ITranslationBackend> backend_ptr = backend ? backend->impl : nullptr;
+        std::shared_ptr<ITranslationEngine> engine_ptr = engine ? engine->impl : nullptr;
         std::shared_ptr<TranslationCache> cache_ptr = cache ? cache->impl : nullptr;
-        *out_translator = new bt_translator{
-            Translator(std::move(backend_ptr), cpp_cfg, {}, std::move(cache_ptr))};
+        *out_translator =
+            new bt_translator{Translator(std::move(engine_ptr), cpp_cfg, {}, std::move(cache_ptr))};
         return BT_OK;
     } catch (const std::bad_alloc&) {
         return set_error(out_error, BT_ERR_INSUFFICIENT_MEMORY, "Failed to allocate translator");

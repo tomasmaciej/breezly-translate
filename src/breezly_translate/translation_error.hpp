@@ -9,7 +9,7 @@ enum class TranslationErrorCode {
     invalid_utf8,
     unsupported_language,
     unsupported_language_pair,
-    backend_unavailable,
+    engine_unavailable,
     model_not_found,
     model_load_failed,
     insufficient_memory,
@@ -25,7 +25,7 @@ enum class TranslationErrorCode {
 struct TranslationError {
     TranslationErrorCode code;
     std::string message;
-    std::string backend_id;
+    std::string engine_id;
 };
 
 }  // namespace breezly_translate

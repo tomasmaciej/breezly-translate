@@ -7,12 +7,12 @@
 
 namespace breezly_translate {
 
-Translator::Translator(std::shared_ptr<ITranslationBackend> backend, TranslatorConfig config,
+Translator::Translator(std::shared_ptr<ITranslationEngine> engine, TranslatorConfig config,
                        std::shared_ptr<IModelProvider> provider,
                        std::shared_ptr<TranslationCache> cache,
                        std::shared_ptr<const LanguageRegistry> registry,
                        std::shared_ptr<const ILanguageDetector> detector)
-    : backend_(std::move(backend)),
+    : engine_(std::move(engine)),
       config_(config),
       provider_(provider ? std::move(provider) : std::make_shared<StandaloneModelProvider>()),
       cache_(std::move(cache)),
@@ -50,7 +50,7 @@ Result<LanguageDetectionResult> Translator::detect_language(
 
 Result<TranslationResult> Translator::translate(const TranslationRequest& request,
                                                 std::stop_token stop) const {
-    return detail::run_pipeline(backend_, *provider_, config_, request, stop, cache_.get(),
+    return detail::run_pipeline(engine_, *provider_, config_, request, stop, cache_.get(),
                                 registry_.get(), detector_.get());
 }
 
@@ -64,7 +64,7 @@ Result<TranslationSession> Translator::create_session(const LanguagePair& langua
     if (!options_valid) {
         return std::move(options_valid).error();
     }
-    return TranslationSession(backend_, provider_, config_, std::move(normalized).value(),
+    return TranslationSession(engine_, provider_, config_, std::move(normalized).value(),
                               std::move(options), cache_, registry_);
 }
 
@@ -84,7 +84,7 @@ Result<TranslationStream> Translator::create_stream(const LanguagePair& language
     if (!options_valid) {
         return std::move(options_valid).error();
     }
-    return TranslationStream(backend_, provider_, config_, std::move(normalized).value(),
+    return TranslationStream(engine_, provider_, config_, std::move(normalized).value(),
                              std::move(options), cache_, registry_);
 }
 

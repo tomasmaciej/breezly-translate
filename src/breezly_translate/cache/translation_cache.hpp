@@ -28,7 +28,7 @@ struct TranslationCacheStats {
 
 struct TranslationCacheKey {
     LanguagePair languages;
-    std::string backend_id;
+    std::string engine_id;
     std::string model_id;
     std::string model_version;
     std::string prepared_text;
@@ -36,8 +36,8 @@ struct TranslationCacheKey {
     bool operator==(const TranslationCacheKey&) const = default;
 };
 
-// Thread-safe bounded LRU cache for backend translation outputs.
-// Keyed by normalized language pair, backend/model identity + version, and prepared text
+// Thread-safe bounded LRU cache for engine translation outputs.
+// Keyed by normalized language pair, engine/model identity + version, and prepared text
 // (after placeholder protection and glossary masking), so glossary/placeholder changes
 // never collide and restoration still validates placeholders on cache hits.
 class TranslationCache {

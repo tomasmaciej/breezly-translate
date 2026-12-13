@@ -6,7 +6,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "breezly_translate/backend/translation_backend.hpp"
+#include "breezly_translate/engine/translation_engine.hpp"
 #include "breezly_translate/language/language_tag.hpp"
 #include "breezly_translate/result.hpp"
 
@@ -29,9 +29,9 @@ class LanguageRegistry {
     [[nodiscard]] Result<LanguageTag> register_alias(std::string_view alias,
                                                      std::string_view canonical_tag);
 
-    // Populates registry from a backend's advertised pairs.
-    [[nodiscard]] static Result<LanguageRegistry> from_backend(
-        const ITranslationBackend& backend, const std::vector<LanguagePair>& candidate_pairs);
+    // Populates registry from a engine's advertised pairs.
+    [[nodiscard]] static Result<LanguageRegistry> from_engine(
+        const ITranslationEngine& engine, const std::vector<LanguagePair>& candidate_pairs);
 
     // Resolves either a registered alias or a valid BCP 47 tag into canonical form.
     [[nodiscard]] Result<LanguageTag> resolve_tag(std::string_view tag_or_alias) const;

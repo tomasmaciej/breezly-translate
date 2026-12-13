@@ -7,10 +7,10 @@
 #include <vector>
 
 #include "breezly_translate/translator.hpp"
-#include "support/mock_backend.hpp"
+#include "support/mock_engine.hpp"
 
 using namespace breezly_translate;
-using breezly_translate::test::MockBackend;
+using breezly_translate::test::MockEngine;
 
 #define CHECK(expr)                          \
     do {                                     \
@@ -28,13 +28,13 @@ void expect_error(const Result<T>& result, TranslationErrorCode code) {
 }
 
 void basic_streaming() {
-    auto backend = std::make_shared<MockBackend>();
+    auto engine = std::make_shared<MockEngine>();
     int seq = 0;
-    backend->state->on_translate = [&](const auto& req, auto) -> Result<BackendTranslationResult> {
+    engine->state->on_translate = [&](const auto& req, auto) -> Result<EngineTranslationResult> {
         ++seq;
-        return BackendTranslationResult{"[" + std::to_string(seq) + "]" + std::string(req.text)};
+        return EngineTranslationResult{"[" + std::to_string(seq) + "]" + std::string(req.text)};
     };
-    Translator translator(backend);
+    Translator translator(engine);
     auto stream_res = translator.create_stream({"EN", "PL"});
     CHECK(stream_res);
     auto stream = std::move(stream_res).value();
@@ -61,8 +61,8 @@ void basic_streaming() {
 }
 
 void abbreviations_and_decimals() {
-    auto backend = std::make_shared<MockBackend>();
-    Translator translator(backend);
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
     auto stream = translator.create_stream({"en", "pl"}).value();
 
     auto r1 = stream.push("Dr. Smith paid 3.14 USD. Wait... really? ");
@@ -75,8 +75,8 @@ void abbreviations_and_decimals() {
 }
 
 void cjk_and_paragraphs() {
-    auto backend = std::make_shared<MockBackend>();
-    Translator translator(backend);
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
     auto stream = translator.create_stream({"en", "pl"}).value();
 
     auto r1 = stream.push("First paragraph\n\nSecond line");
@@ -93,8 +93,8 @@ void cjk_and_paragraphs() {
 }
 
 void incremental_utf8() {
-    auto backend = std::make_shared<MockBackend>();
-    Translator translator(backend);
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
     auto stream = translator.create_stream({"pl", "en"}).value();
 
     // Split 4-byte emoji 🌍 (F0 9F 8C 8D) and 2-byte 'ć' (C4 87) across chunks
@@ -125,8 +125,8 @@ void incremental_utf8() {
 }
 
 void buffer_limit_and_forced_split() {
-    auto backend = std::make_shared<MockBackend>();
-    Translator translator(backend);
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
     auto stream = translator.create_stream({"en", "pl"}, {.max_buffer_bytes = 10}).value();
 
     auto r1 = stream.push("alpha beta gamma");
@@ -157,8 +157,8 @@ void buffer_limit_and_forced_split() {
 }
 
 void state_and_cancellation() {
-    auto backend = std::make_shared<MockBackend>();
-    Translator translator(backend);
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
 
     // Invalid creation options
     expect_error(translator.create_stream({"en", "pl"}, {.max_buffer_bytes = 0}),
@@ -203,8 +203,8 @@ void custom_segmenter() {
         }
     };
 
-    auto backend = std::make_shared<MockBackend>();
-    Translator translator(backend);
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
     auto stream =
         translator.create_stream({"en", "pl"}, {.segmenter = std::make_shared<PipeSegmenter>()})
             .value();

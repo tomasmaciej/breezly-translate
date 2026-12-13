@@ -9,12 +9,12 @@
 
 namespace breezly_translate {
 
-struct BackendTranslationRequest {
+struct EngineTranslationRequest {
     std::string_view text;
     const LanguagePair& languages;
 };
 
-struct BackendTranslationResult {
+struct EngineTranslationResult {
     std::string text;
 };
 
@@ -22,8 +22,8 @@ class ITranslationModel {
    public:
     virtual ~ITranslationModel() = default;
     // Synchronous; request references must not escape this call. Cancellation is cooperative.
-    virtual Result<BackendTranslationResult> translate(const BackendTranslationRequest& request,
-                                                       std::stop_token stop = {}) = 0;
+    virtual Result<EngineTranslationResult> translate(const EngineTranslationRequest& request,
+                                                      std::stop_token stop = {}) = 0;
 };
 
 }  // namespace breezly_translate

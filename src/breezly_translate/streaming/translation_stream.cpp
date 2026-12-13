@@ -6,12 +6,12 @@
 
 namespace breezly_translate {
 
-TranslationStream::TranslationStream(std::shared_ptr<ITranslationBackend> backend,
+TranslationStream::TranslationStream(std::shared_ptr<ITranslationEngine> engine,
                                      std::shared_ptr<IModelProvider> provider,
                                      TranslatorConfig config, LanguagePair languages,
                                      StreamOptions options, std::shared_ptr<TranslationCache> cache,
                                      std::shared_ptr<const LanguageRegistry> registry)
-    : backend_(std::move(backend)),
+    : engine_(std::move(engine)),
       provider_(std::move(provider)),
       config_(config),
       languages_(std::move(languages)),
@@ -84,7 +84,7 @@ Result<std::vector<TranslationResult>> TranslationStream::translate_segments(
                 TranslationErrorCode::cancelled, "Translation stream cancelled", {}};
         }
         auto translated =
-            detail::run_pipeline(backend_, *provider_, config_,
+            detail::run_pipeline(engine_, *provider_, config_,
                                  TranslationRequest{segment, languages_, translation_options_},
                                  stop, cache_.get(), registry_.get());
         if (!translated) {

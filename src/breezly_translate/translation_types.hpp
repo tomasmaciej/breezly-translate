@@ -26,7 +26,7 @@ struct TranslationRequest {
 struct TranslationResult {
     std::string text;
     LanguagePair languages;
-    std::string backend_id;
+    std::string engine_id;
     std::string model_id;
     std::string model_version;
     bool from_cache = false;

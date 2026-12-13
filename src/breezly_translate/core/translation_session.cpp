@@ -7,13 +7,13 @@
 
 namespace breezly_translate {
 
-TranslationSession::TranslationSession(std::shared_ptr<ITranslationBackend> backend,
+TranslationSession::TranslationSession(std::shared_ptr<ITranslationEngine> engine,
                                        std::shared_ptr<IModelProvider> provider,
                                        TranslatorConfig config, LanguagePair languages,
                                        TranslationOptions options,
                                        std::shared_ptr<TranslationCache> cache,
                                        std::shared_ptr<const LanguageRegistry> registry)
-    : backend_(std::move(backend)),
+    : engine_(std::move(engine)),
       provider_(std::move(provider)),
       config_(config),
       languages_(std::move(languages)),
@@ -23,7 +23,7 @@ TranslationSession::TranslationSession(std::shared_ptr<ITranslationBackend> back
 
 Result<TranslationResult> TranslationSession::translate(std::string_view text,
                                                         std::stop_token stop) const {
-    return detail::run_pipeline(backend_, *provider_, config_,
+    return detail::run_pipeline(engine_, *provider_, config_,
                                 TranslationRequest{std::string(text), languages_, options_}, stop,
                                 cache_.get(), registry_.get());
 }
@@ -45,7 +45,7 @@ Result<TranslationStream> TranslationSession::create_stream(StreamOptions option
     if (!options_valid) {
         return std::move(options_valid).error();
     }
-    return TranslationStream(backend_, provider_, config_, languages_, std::move(options), cache_,
+    return TranslationStream(engine_, provider_, config_, languages_, std::move(options), cache_,
                              registry_);
 }
 

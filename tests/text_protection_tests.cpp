@@ -38,7 +38,7 @@ void glossary_basic_and_restoration() {
     CHECK(masked.value().text.find("Mana Potion") == std::string::npos);
     CHECK(masked.value().text.find("Mikstura Many") == std::string::npos);
 
-    // Simulate backend translating surrounding words while preserving tokens
+    // Simulate engine translating surrounding words while preserving tokens
     std::string simulated_output = masked.value().text;
     const std::size_t pos = simulated_output.find("Drink ");
     if (pos != std::string::npos) {

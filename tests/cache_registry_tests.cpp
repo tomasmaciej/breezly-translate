@@ -8,10 +8,10 @@
 #include <vector>
 
 #include "breezly_translate/translator.hpp"
-#include "support/mock_backend.hpp"
+#include "support/mock_engine.hpp"
 
 using namespace breezly_translate;
-using breezly_translate::test::MockBackend;
+using breezly_translate::test::MockEngine;
 
 #define CHECK(expr)                          \
     do {                                     \
@@ -29,26 +29,26 @@ void expect_error(const Result<T>& result, TranslationErrorCode code) {
 }
 
 void cache_hit_miss_and_bypass() {
-    auto backend = std::make_shared<MockBackend>();
-    backend->state->on_translate = [](const auto& req, auto) -> Result<BackendTranslationResult> {
-        return BackendTranslationResult{"PL:" + std::string(req.text)};
+    auto engine = std::make_shared<MockEngine>();
+    engine->state->on_translate = [](const auto& req, auto) -> Result<EngineTranslationResult> {
+        return EngineTranslationResult{"PL:" + std::string(req.text)};
     };
     auto cache = std::make_shared<TranslationCache>();
-    Translator translator(backend, {}, {}, cache);
+    Translator translator(engine, {}, {}, cache);
 
     const auto r1 = translator.translate({"Hello", {"en", "pl"}});
     CHECK(r1 && r1.value().text == "PL:Hello" && !r1.value().from_cache);
-    CHECK(backend->state->calls == 1);
+    CHECK(engine->state->calls == 1);
 
     const auto r2 = translator.translate({"Hello", {"EN", "PL"}});
     CHECK(r2 && r2.value().text == "PL:Hello" && r2.value().from_cache);
-    CHECK(backend->state->calls == 1);
+    CHECK(engine->state->calls == 1);
 
     // Explicit cache bypass on request
     const auto r3 =
         translator.translate({"Hello", {"en", "pl"}, TranslationOptions{.use_cache = false}});
     CHECK(r3 && r3.value().text == "PL:Hello" && !r3.value().from_cache);
-    CHECK(backend->state->calls == 2);
+    CHECK(engine->state->calls == 2);
 
     const auto stats = cache->stats();
     CHECK(stats.hits == 1);
@@ -81,12 +81,12 @@ void cache_eviction_lru_and_byte_bounds() {
 }
 
 void cache_with_placeholders_and_stream() {
-    auto backend = std::make_shared<MockBackend>();
-    backend->state->on_translate = [](const auto& req, auto) -> Result<BackendTranslationResult> {
-        return BackendTranslationResult{"Witaj " + std::string(req.text)};
+    auto engine = std::make_shared<MockEngine>();
+    engine->state->on_translate = [](const auto& req, auto) -> Result<EngineTranslationResult> {
+        return EngineTranslationResult{"Witaj " + std::string(req.text)};
     };
     auto cache = std::make_shared<TranslationCache>();
-    Translator translator(backend, {}, {}, cache);
+    Translator translator(engine, {}, {}, cache);
 
     TranslationOptions opts;
     opts.placeholder_protection = PlaceholderProtectionOptions{};
@@ -96,28 +96,28 @@ void cache_with_placeholders_and_stream() {
     const auto r2 = translator.translate({"{bob}", {"en", "pl"}, opts});
     CHECK(r1 && r1.value().text == "Witaj {alice}" && !r1.value().from_cache);
     CHECK(r2 && r2.value().text == "Witaj {bob}" && r2.value().from_cache);
-    CHECK(backend->state->calls == 1);
+    CHECK(engine->state->calls == 1);
 
     // Stream shares the same cache across repeated sentences
     auto stream = translator.create_stream({"en", "pl"}, {.translation_options = opts}).value();
     auto s1 = stream.push("{charlie}. ");
     CHECK(s1 && s1.value().size() == 1);
     CHECK(s1.value()[0].text == "Witaj {charlie}.");
-    CHECK(backend->state->calls == 2);
+    CHECK(engine->state->calls == 2);
 
     auto s2 = stream.push("{dana}. ");
     CHECK(s2 && s2.value().size() == 1);
     CHECK(s2.value()[0].text == "Witaj {dana}.");
     CHECK(s2.value()[0].from_cache);
-    CHECK(backend->state->calls == 2);
+    CHECK(engine->state->calls == 2);
     CHECK(stream.finish());
 }
 
 void cache_concurrency() {
-    auto backend = std::make_shared<MockBackend>();
+    auto engine = std::make_shared<MockEngine>();
     auto cache = std::make_shared<TranslationCache>(
         TranslationCacheConfig{.max_entries = 8, .max_bytes = 4096});
-    Translator translator(backend, {}, {}, cache);
+    Translator translator(engine, {}, {}, cache);
 
     std::vector<std::future<Result<TranslationResult>>> tasks;
     for (int i = 0; i < 24; ++i) {
@@ -133,9 +133,9 @@ void cache_concurrency() {
 }
 
 void language_registry_and_aliases() {
-    auto backend = std::make_shared<MockBackend>();
+    auto engine = std::make_shared<MockEngine>();
     auto reg_res =
-        LanguageRegistry::from_backend(*backend, {{"en", "pl"}, {"pl", "en"}, {"en", "ja"}});
+        LanguageRegistry::from_engine(*engine, {{"en", "pl"}, {"pl", "en"}, {"en", "ja"}});
     CHECK(reg_res);
     auto registry = std::make_shared<LanguageRegistry>(std::move(reg_res).value());
     CHECK(registry->pairs().size() == 2);
@@ -151,15 +151,15 @@ void language_registry_and_aliases() {
     expect_error(registry->register_alias("", "en"), TranslationErrorCode::invalid_argument);
     expect_error(registry->resolve_tag("bad_tag"), TranslationErrorCode::invalid_argument);
 
-    Translator translator(backend, {}, {}, {}, registry);
-    // Unregistered pair rejected before touching backend
+    Translator translator(engine, {}, {}, {}, registry);
+    // Unregistered pair rejected before touching engine
     expect_error(translator.translate({"Hello", {"en", "de"}}),
                  TranslationErrorCode::unsupported_language_pair);
     expect_error(translator.create_session({"en", "de"}),
                  TranslationErrorCode::unsupported_language_pair);
     expect_error(translator.create_stream({"en", "de"}),
                  TranslationErrorCode::unsupported_language_pair);
-    CHECK(backend->state->loads == 0);
+    CHECK(engine->state->loads == 0);
 
     // Aliases resolve cleanly through Translator and TranslationSession
     const auto r = translator.translate({"Hello", {"english", "polish"}});

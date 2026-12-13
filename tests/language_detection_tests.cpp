@@ -8,10 +8,10 @@
 
 #include "breezly_translate/language/language_detector.hpp"
 #include "breezly_translate/translator.hpp"
-#include "support/mock_backend.hpp"
+#include "support/mock_engine.hpp"
 
 using namespace breezly_translate;
-using breezly_translate::test::MockBackend;
+using breezly_translate::test::MockEngine;
 
 #define CHECK(expr)                          \
     do {                                     \
@@ -106,13 +106,13 @@ void detect_allowed_languages_filter() {
 }
 
 void auto_detect_pipeline_and_custom_detector() {
-    auto backend = std::make_shared<MockBackend>();
-    backend->state->on_translate = [](const auto& req, auto) -> Result<BackendTranslationResult> {
-        return BackendTranslationResult{"[" + req.languages.source + "->" + req.languages.target +
-                                        "] " + std::string(req.text)};
+    auto engine = std::make_shared<MockEngine>();
+    engine->state->on_translate = [](const auto& req, auto) -> Result<EngineTranslationResult> {
+        return EngineTranslationResult{"[" + req.languages.source + "->" + req.languages.target +
+                                       "] " + std::string(req.text)};
     };
 
-    Translator translator(backend);
+    Translator translator(engine);
 
     // Auto-detect English -> Polish
     const auto r_en = translator.translate({"Hello world, this is a simple test.", {"auto", "pl"}});
@@ -120,14 +120,14 @@ void auto_detect_pipeline_and_custom_detector() {
     CHECK(r_en.value().languages == (LanguagePair{"en", "pl"}));
     CHECK(r_en.value().text == "[en->pl] Hello world, this is a simple test.");
 
-    // Auto-detect Polish -> Polish hits identity no-op without calling backend
-    const int calls_before = backend->state->calls.load();
+    // Auto-detect Polish -> Polish hits identity no-op without calling engine
+    const int calls_before = engine->state->calls.load();
     const auto r_id =
         translator.translate({"Dzień dobry, dziękuję bardzo za pomoc!", {"AUTO", "pl"}});
     CHECK(r_id);
     CHECK(r_id.value().languages == (LanguagePair{"pl", "pl"}));
-    CHECK(r_id.value().backend_id.empty());
-    CHECK(backend->state->calls.load() == calls_before);
+    CHECK(r_id.value().engine_id.empty());
+    CHECK(engine->state->calls.load() == calls_before);
 
     // Undetermined input fails with unsupported_language
     expect_error(translator.translate({"12345 !!!", {"auto", "pl"}}),
@@ -143,7 +143,7 @@ void auto_detect_pipeline_and_custom_detector() {
             return LanguageDetectionResult{"pl", 0.99f, true, {{"pl", 0.99f}}};
         }
     };
-    Translator custom_translator(backend, {}, {}, {}, {}, std::make_shared<FixedDetector>());
+    Translator custom_translator(engine, {}, {}, {}, {}, std::make_shared<FixedDetector>());
     const auto r_custom = custom_translator.translate({"xyz", {"auto", "en"}});
     CHECK(r_custom && r_custom.value().languages == (LanguagePair{"pl", "en"}));
 }

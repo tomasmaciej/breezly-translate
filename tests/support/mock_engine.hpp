@@ -4,7 +4,7 @@
 #include <functional>
 #include <stdexcept>
 
-#include "breezly_translate/backend/translation_backend.hpp"
+#include "breezly_translate/engine/translation_engine.hpp"
 
 namespace breezly_translate::test {
 
@@ -17,8 +17,7 @@ struct MockState {
     std::atomic<bool> fail_load{false};
     std::atomic<bool> throw_load{false};
     // Configure before starting operations; do not mutate during calls.
-    std::function<Result<BackendTranslationResult>(const BackendTranslationRequest&,
-                                                   std::stop_token)>
+    std::function<Result<EngineTranslationResult>(const EngineTranslationRequest&, std::stop_token)>
         on_translate;
 };
 
@@ -28,8 +27,8 @@ class MockModel final : public ITranslationModel {
     ~MockModel() override {
         ++state_->destroyed;
     }
-    Result<BackendTranslationResult> translate(const BackendTranslationRequest& request,
-                                               std::stop_token stop) override {
+    Result<EngineTranslationResult> translate(const EngineTranslationRequest& request,
+                                              std::stop_token stop) override {
         ++state_->calls;
         const int active = ++state_->active;
         struct Guard {
@@ -44,14 +43,14 @@ class MockModel final : public ITranslationModel {
         if (state_->on_translate) {
             return state_->on_translate(request, stop);
         }
-        return BackendTranslationResult{std::string(request.text)};
+        return EngineTranslationResult{std::string(request.text)};
     }
 
    private:
     std::shared_ptr<MockState> state_;
 };
 
-class MockBackend final : public ITranslationBackend {
+class MockEngine final : public ITranslationEngine {
    public:
     std::shared_ptr<MockState> state = std::make_shared<MockState>();
     std::optional<std::size_t> max_input_bytes;
@@ -59,7 +58,7 @@ class MockBackend final : public ITranslationBackend {
     bool null_model = false;
     bool missing_model = false;
 
-    BackendDescriptor descriptor() const override {
+    EngineDescriptor descriptor() const override {
         return {"mock"};
     }
     bool supports(const LanguagePair& pair) const override {
@@ -71,7 +70,7 @@ class MockBackend final : public ITranslationBackend {
         }
         ModelDescriptor result;
         result.model_id = pair.source + "-" + pair.target;
-        result.backend_id = bad_descriptor ? "wrong" : "mock";
+        result.engine_id = bad_descriptor ? "wrong" : "mock";
         result.version = "1";
         result.supported_pairs = {pair};
         result.max_input_bytes = max_input_bytes;

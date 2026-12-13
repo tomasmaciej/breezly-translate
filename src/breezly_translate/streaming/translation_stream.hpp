@@ -60,7 +60,7 @@ class TranslationStream {
     friend class Translator;
     friend class TranslationSession;
 
-    TranslationStream(std::shared_ptr<ITranslationBackend> backend,
+    TranslationStream(std::shared_ptr<ITranslationEngine> engine,
                       std::shared_ptr<IModelProvider> provider, TranslatorConfig config,
                       LanguagePair languages, StreamOptions options,
                       std::shared_ptr<TranslationCache> cache = {},
@@ -69,7 +69,7 @@ class TranslationStream {
     Result<std::vector<TranslationResult>> translate_segments(
         const std::vector<std::string>& segments, std::stop_token stop);
 
-    std::shared_ptr<ITranslationBackend> backend_;
+    std::shared_ptr<ITranslationEngine> engine_;
     std::shared_ptr<IModelProvider> provider_;
     TranslatorConfig config_;
     LanguagePair languages_;

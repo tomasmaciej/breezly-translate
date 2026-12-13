@@ -41,13 +41,13 @@ class TranslationSession {
    private:
     friend class Translator;
 
-    TranslationSession(std::shared_ptr<ITranslationBackend> backend,
+    TranslationSession(std::shared_ptr<ITranslationEngine> engine,
                        std::shared_ptr<IModelProvider> provider, TranslatorConfig config,
                        LanguagePair languages, TranslationOptions options,
                        std::shared_ptr<TranslationCache> cache,
                        std::shared_ptr<const LanguageRegistry> registry);
 
-    std::shared_ptr<ITranslationBackend> backend_;
+    std::shared_ptr<ITranslationEngine> engine_;
     std::shared_ptr<IModelProvider> provider_;
     TranslatorConfig config_;
     LanguagePair languages_;

@@ -13,7 +13,7 @@ class StandaloneModelProvider final : public IModelProvider {
     StandaloneModelProvider(const StandaloneModelProvider&) = delete;
     StandaloneModelProvider& operator=(const StandaloneModelProvider&) = delete;
 
-    Result<ModelLease> acquire(const std::shared_ptr<ITranslationBackend>& backend,
+    Result<ModelLease> acquire(const std::shared_ptr<ITranslationEngine>& engine,
                                const ModelDescriptor& model, std::stop_token stop = {}) override;
 
    private:

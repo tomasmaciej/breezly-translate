@@ -10,10 +10,10 @@
 #include <vector>
 
 #include "breezly_translate/translator.hpp"
-#include "support/mock_backend.hpp"
+#include "support/mock_engine.hpp"
 
 using namespace breezly_translate;
-using breezly_translate::test::MockBackend;
+using breezly_translate::test::MockEngine;
 using namespace std::chrono_literals;
 
 #define CHECK(expr)                          \
@@ -39,17 +39,17 @@ void replace_first(std::string& text, std::string_view from, std::string_view to
 }
 
 void pipeline_placeholder_protection() {
-    auto backend = std::make_shared<MockBackend>();
-    std::string seen_by_backend;
-    backend->state->on_translate = [&](const auto& req, auto) -> Result<BackendTranslationResult> {
-        seen_by_backend = std::string(req.text);
-        std::string out = seen_by_backend;
+    auto engine = std::make_shared<MockEngine>();
+    std::string seen_by_engine;
+    engine->state->on_translate = [&](const auto& req, auto) -> Result<EngineTranslationResult> {
+        seen_by_engine = std::string(req.text);
+        std::string out = seen_by_engine;
         replace_first(out, "Hello ", "Cześć ");
         replace_first(out, " visit ", " odwiedź ");
-        return BackendTranslationResult{std::move(out)};
+        return EngineTranslationResult{std::move(out)};
     };
 
-    Translator translator(backend);
+    Translator translator(engine);
     TranslationOptions opts;
     opts.placeholder_protection = PlaceholderProtectionOptions{};
 
@@ -58,52 +58,52 @@ void pipeline_placeholder_protection() {
          {"en", "pl"},
          opts});
     CHECK(res);
-    CHECK(seen_by_backend.find("{player_name}") == std::string::npos);
-    CHECK(seen_by_backend.find("NPC_001") == std::string::npos);
-    CHECK(seen_by_backend.find("https://example.com") == std::string::npos);
-    CHECK(seen_by_backend.find("<br/>") == std::string::npos);
-    CHECK(seen_by_backend.find("`run()`") == std::string::npos);
+    CHECK(seen_by_engine.find("{player_name}") == std::string::npos);
+    CHECK(seen_by_engine.find("NPC_001") == std::string::npos);
+    CHECK(seen_by_engine.find("https://example.com") == std::string::npos);
+    CHECK(seen_by_engine.find("<br/>") == std::string::npos);
+    CHECK(seen_by_engine.find("`run()`") == std::string::npos);
     CHECK(res.value().text ==
           "Cześć {player_name} at NPC_001, odwiedź https://example.com <br/> `run()`");
 
-    // Backend drops placeholder -> placeholder_corrupted with backend_id
-    backend->state->on_translate = [](const auto&, auto) -> Result<BackendTranslationResult> {
-        return BackendTranslationResult{"Cześć bez tokenu"};
+    // Engine drops placeholder -> placeholder_corrupted with engine_id
+    engine->state->on_translate = [](const auto&, auto) -> Result<EngineTranslationResult> {
+        return EngineTranslationResult{"Cześć bez tokenu"};
     };
     const auto corrupted = translator.translate({"Hello {player_name}", {"en", "pl"}, opts});
     expect_error(corrupted, TranslationErrorCode::placeholder_corrupted);
-    CHECK(corrupted.error().backend_id == "mock");
+    CHECK(corrupted.error().engine_id == "mock");
 }
 
 void pipeline_glossary() {
-    auto backend = std::make_shared<MockBackend>();
-    std::string seen_by_backend;
-    backend->state->on_translate = [&](const auto& req, auto) -> Result<BackendTranslationResult> {
-        seen_by_backend = std::string(req.text);
-        std::string out = seen_by_backend;
+    auto engine = std::make_shared<MockEngine>();
+    std::string seen_by_engine;
+    engine->state->on_translate = [&](const auto& req, auto) -> Result<EngineTranslationResult> {
+        seen_by_engine = std::string(req.text);
+        std::string out = seen_by_engine;
         replace_first(out, "Drink ", "Wypij ");
-        return BackendTranslationResult{std::move(out)};
+        return EngineTranslationResult{std::move(out)};
     };
 
     auto glossary = std::make_shared<Glossary>(LanguagePair{"EN", "PL"});
     CHECK(glossary->add_rule("Mana Potion", "Mikstura Many"));
 
-    Translator translator(backend);
+    Translator translator(engine);
     const auto res = translator.translate(
         {"Drink Mana Potion.", {"en", "pl"}, TranslationOptions{.glossary = glossary}});
     CHECK(res);
-    CHECK(seen_by_backend.find("Mana Potion") == std::string::npos);
+    CHECK(seen_by_engine.find("Mana Potion") == std::string::npos);
     CHECK(res.value().text == "Wypij Mikstura Many.");
 
     // Mismatched glossary pair must fail before loading model
     auto wrong_glossary = std::make_shared<Glossary>(LanguagePair{"de", "pl"});
     CHECK(wrong_glossary->add_rule("Trank", "Mikstura"));
-    const int loads_before = backend->state->loads.load();
+    const int loads_before = engine->state->loads.load();
     expect_error(
         translator.translate(
             {"Drink Trank.", {"en", "pl"}, TranslationOptions{.glossary = wrong_glossary}}),
         TranslationErrorCode::invalid_argument);
-    CHECK(backend->state->loads.load() == loads_before);
+    CHECK(engine->state->loads.load() == loads_before);
 
     // Pair-agnostic glossary works on any pair
     auto global_glossary = std::make_shared<Glossary>();
@@ -114,13 +114,13 @@ void pipeline_glossary() {
 }
 
 void pipeline_combined_no_token_collision() {
-    auto backend = std::make_shared<MockBackend>();
-    std::string seen_by_backend;
-    backend->state->on_translate = [&](const auto& req, auto) -> Result<BackendTranslationResult> {
-        seen_by_backend = std::string(req.text);
-        std::string out = seen_by_backend;
+    auto engine = std::make_shared<MockEngine>();
+    std::string seen_by_engine;
+    engine->state->on_translate = [&](const auto& req, auto) -> Result<EngineTranslationResult> {
+        seen_by_engine = std::string(req.text);
+        std::string out = seen_by_engine;
         replace_first(out, "gives ", "daje ");
-        return BackendTranslationResult{std::move(out)};
+        return EngineTranslationResult{std::move(out)};
     };
 
     // Adversarial glossary rules whose source terms appear inside __BREEZLY_PH_0__
@@ -133,28 +133,28 @@ void pipeline_combined_no_token_collision() {
     opts.glossary = glossary;
     opts.placeholder_protection = PlaceholderProtectionOptions{};
 
-    Translator translator(backend);
+    Translator translator(engine);
     const auto res = translator.translate(
         {"BREEZLY gives Fire Sword to {player_name} (NPC_001).", {"en", "pl"}, opts});
     CHECK(res);
-    CHECK(seen_by_backend.find("{player_name}") == std::string::npos);
-    CHECK(seen_by_backend.find("Fire Sword") == std::string::npos);
+    CHECK(seen_by_engine.find("{player_name}") == std::string::npos);
+    CHECK(seen_by_engine.find("Fire Sword") == std::string::npos);
     CHECK(res.value().text == "BreezlyPL daje Ognisty Miecz to {player_name} (NPC_001).");
 }
 
 void stream_with_options() {
-    auto backend = std::make_shared<MockBackend>();
-    backend->state->on_translate = [](const auto& req, auto) -> Result<BackendTranslationResult> {
+    auto engine = std::make_shared<MockEngine>();
+    engine->state->on_translate = [](const auto& req, auto) -> Result<EngineTranslationResult> {
         std::string out(req.text);
         replace_first(out, "Take ", "Weź ");
         replace_first(out, "Meet ", "Spotkaj ");
-        return BackendTranslationResult{std::move(out)};
+        return EngineTranslationResult{std::move(out)};
     };
 
     auto glossary = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
     CHECK(glossary->add_rule("Iron Key", "Żelazny Klucz"));
 
-    Translator translator(backend);
+    Translator translator(engine);
     StreamOptions stream_opts;
     stream_opts.translation_options.glossary = glossary;
     stream_opts.translation_options.placeholder_protection = PlaceholderProtectionOptions{};
@@ -182,11 +182,11 @@ void stream_with_options() {
 }
 
 void session_lifecycle_and_reload() {
-    auto backend = std::make_shared<MockBackend>();
+    auto engine = std::make_shared<MockEngine>();
     auto glossary = std::make_shared<Glossary>(LanguagePair{"EN", "PL"});
     CHECK(glossary->add_rule("Quest", "Zadanie"));
 
-    Translator translator(backend);
+    Translator translator(engine);
 
     // Invalid language or mismatched glossary fails at create_session()
     expect_error(translator.create_session({"en_US", "pl"}),
@@ -204,23 +204,23 @@ void session_lifecycle_and_reload() {
     auto session = std::move(session_res).value();
     CHECK(session.languages() == (LanguagePair{"en", "pl"}));
     // Session is a logical context: no model loaded until translate() is invoked.
-    CHECK(backend->state->loads == 0);
+    CHECK(engine->state->loads == 0);
 
     auto r1 = session.translate("Quest for {hero}");
     CHECK(r1 && r1.value().text == "Zadanie for {hero}");
-    CHECK(backend->state->loads == 1);
-    CHECK(backend->state->destroyed == 0);
+    CHECK(engine->state->loads == 1);
+    CHECK(engine->state->destroyed == 0);
 
     // Switch resident model via translator on another language pair -> evicts en-pl model
     CHECK(translator.translate({"Cześć", {"pl", "en"}}));
-    CHECK(backend->state->loads == 2);
-    CHECK(backend->state->destroyed == 1);
+    CHECK(engine->state->loads == 2);
+    CHECK(engine->state->destroyed == 1);
 
     // Session transparently reloads en-pl model and keeps working
     auto r2 = session.translate("Quest NPC_002");
     CHECK(r2 && r2.value().text == "Zadanie NPC_002");
-    CHECK(backend->state->loads == 3);
-    CHECK(backend->state->destroyed == 2);
+    CHECK(engine->state->loads == 3);
+    CHECK(engine->state->destroyed == 2);
 
     // Session stream inherits glossary and placeholder options
     auto stream_res = session.create_stream({.max_buffer_bytes = 128});
@@ -233,16 +233,16 @@ void session_lifecycle_and_reload() {
 }
 
 void session_concurrency() {
-    auto backend = std::make_shared<MockBackend>();
-    backend->state->on_translate = [](const auto& req, auto) -> Result<BackendTranslationResult> {
+    auto engine = std::make_shared<MockEngine>();
+    engine->state->on_translate = [](const auto& req, auto) -> Result<EngineTranslationResult> {
         std::this_thread::sleep_for(2ms);
-        return BackendTranslationResult{std::string(req.text)};
+        return EngineTranslationResult{std::string(req.text)};
     };
 
     auto glossary = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
     CHECK(glossary->add_rule("Gold", "Złoto"));
 
-    Translator translator(backend);
+    Translator translator(engine);
     auto session = translator
                        .create_session({"en", "pl"},
                                        {.glossary = glossary,
@@ -258,9 +258,9 @@ void session_concurrency() {
         const auto res = task.get();
         CHECK(res && res.value().text == "Found Złoto for {player}");
     }
-    CHECK(backend->state->loads == 1);
-    CHECK(backend->state->calls == 12);
-    CHECK(backend->state->peak == 1);
+    CHECK(engine->state->loads == 1);
+    CHECK(engine->state->calls == 12);
+    CHECK(engine->state->peak == 1);
 }
 
 }  // namespace
