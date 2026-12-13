@@ -328,7 +328,7 @@ class CallbackEngine final : public ITranslationEngine {
 extern "C" {
 
 const char* bt_version_string(void) {
-    return "0.7.0";
+    return "0.8.0";
 }
 
 bt_translator_config_t bt_translator_config_default(void) {

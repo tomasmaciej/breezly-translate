@@ -1,0 +1,309 @@
+#include "engines/mlkit/mlkit_engine.hpp"
+
+#include <new>
+#include <utility>
+
+namespace breezly_translate::engines {
+namespace {
+
+struct CBridgeState {
+    MlKitCBridgeVtable vtable;
+
+    explicit CBridgeState(MlKitCBridgeVtable v) noexcept : vtable(v) {}
+    CBridgeState(const CBridgeState&) = delete;
+    CBridgeState& operator=(const CBridgeState&) = delete;
+
+    ~CBridgeState() {
+        if (vtable.destroy_user_data) {
+            vtable.destroy_user_data(vtable.user_data);
+        }
+    }
+};
+
+class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
+   public:
+    explicit CCallbackMlKitBridge(std::shared_ptr<CBridgeState> state) : state_(std::move(state)) {}
+
+    bool supports_language(std::string_view mlkit_lang_code) const override {
+        const std::string code(mlkit_lang_code);
+        return state_->vtable.supports_language(state_->vtable.user_data, code.c_str());
+    }
+
+    Result<MlKitModelStatus> model_status(const LanguagePair& mlkit_pair) const override {
+        const int rc = state_->vtable.model_status(
+            state_->vtable.user_data, mlkit_pair.source.c_str(), mlkit_pair.target.c_str());
+        switch (rc) {
+            case 0:
+                return MlKitModelStatus::downloaded;
+            case 1:
+                return MlKitModelStatus::not_downloaded;
+            case 2:
+                return MlKitModelStatus::downloading;
+            case 3:
+                return MlKitModelStatus::unavailable;
+            default:
+                return TranslationError{TranslationErrorCode::model_load_failed,
+                                        "ML Kit platform bridge failed to query model status",
+                                        "google_mlkit"};
+        }
+    }
+
+    Result<std::monostate> ensure_model_downloaded(const LanguagePair& mlkit_pair,
+                                                   MlKitDownloadPolicy policy,
+                                                   std::stop_token stop) override {
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Model download cancelled",
+                                    "google_mlkit"};
+        }
+        if (!state_->vtable.ensure_downloaded) {
+            return TranslationError{TranslationErrorCode::engine_unavailable,
+                                    "ML Kit platform bridge does not support model downloads",
+                                    "google_mlkit"};
+        }
+        const bool wifi_only = (policy == MlKitDownloadPolicy::download_on_demand_wifi_only);
+        const int rc =
+            state_->vtable.ensure_downloaded(state_->vtable.user_data, mlkit_pair.source.c_str(),
+                                             mlkit_pair.target.c_str(), wifi_only);
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Model download cancelled",
+                                    "google_mlkit"};
+        }
+        if (rc != 0) {
+            return TranslationError{TranslationErrorCode::model_load_failed,
+                                    "ML Kit platform bridge failed to download model",
+                                    "google_mlkit"};
+        }
+        return std::monostate{};
+    }
+
+    Result<std::string> translate(const LanguagePair& mlkit_pair, std::string_view text,
+                                  std::stop_token stop) override {
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                    "google_mlkit"};
+        }
+        std::string buffer(text.size() * 2 + 64, '\0');
+        std::size_t written = 0;
+        int rc = state_->vtable.translate(state_->vtable.user_data, mlkit_pair.source.c_str(),
+                                          mlkit_pair.target.c_str(), text.data(), text.size(),
+                                          buffer.data(), buffer.size(), &written);
+        if (rc == -2 && written >= buffer.size()) {
+            buffer.resize(written + 1, '\0');
+            std::size_t retry_written = 0;
+            rc = state_->vtable.translate(state_->vtable.user_data, mlkit_pair.source.c_str(),
+                                          mlkit_pair.target.c_str(), text.data(), text.size(),
+                                          buffer.data(), buffer.size(), &retry_written);
+            written = retry_written;
+        }
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                    "google_mlkit"};
+        }
+        if (rc != 0) {
+            return TranslationError{TranslationErrorCode::translation_failed,
+                                    "ML Kit platform bridge translation failed", "google_mlkit"};
+        }
+        if (written > buffer.size()) {
+            return TranslationError{TranslationErrorCode::internal_error,
+                                    "ML Kit platform bridge reported invalid output length",
+                                    "google_mlkit"};
+        }
+        buffer.resize(written);
+        return buffer;
+    }
+
+    std::optional<std::size_t> max_input_bytes() const noexcept override {
+        if (state_->vtable.max_input_bytes == 0) {
+            return std::nullopt;
+        }
+        return state_->vtable.max_input_bytes;
+    }
+
+   private:
+    std::shared_ptr<CBridgeState> state_;
+};
+
+class MlKitTranslationModel final : public ITranslationModel {
+   public:
+    MlKitTranslationModel(std::string engine_id, std::shared_ptr<IMlKitPlatformBridge> bridge,
+                          LanguagePair mlkit_pair)
+        : engine_id_(std::move(engine_id)),
+          bridge_(std::move(bridge)),
+          mlkit_pair_(std::move(mlkit_pair)) {}
+
+    Result<EngineTranslationResult> translate(const EngineTranslationRequest& request,
+                                              std::stop_token stop) override {
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                    engine_id_};
+        }
+        try {
+            auto translated = bridge_->translate(mlkit_pair_, request.text, stop);
+            if (!translated) {
+                auto err = std::move(translated).error();
+                if (err.engine_id.empty()) {
+                    err.engine_id = engine_id_;
+                }
+                return err;
+            }
+            if (stop.stop_requested()) {
+                return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                        engine_id_};
+            }
+            return EngineTranslationResult{std::move(translated).value()};
+        } catch (const std::bad_alloc&) {
+            return TranslationError{TranslationErrorCode::insufficient_memory,
+                                    "ML Kit allocation failed", engine_id_};
+        } catch (...) {
+            return TranslationError{TranslationErrorCode::internal_error,
+                                    "Unexpected exception in ML Kit translation model", engine_id_};
+        }
+    }
+
+   private:
+    std::string engine_id_;
+    std::shared_ptr<IMlKitPlatformBridge> bridge_;
+    LanguagePair mlkit_pair_;
+};
+
+LanguagePair to_mlkit_pair(const LanguagePair& canonical) {
+    return LanguagePair{to_mlkit_language_code(canonical.source),
+                        to_mlkit_language_code(canonical.target)};
+}
+
+}  // namespace
+
+std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
+    const std::size_t dash = canonical_bcp47_tag.find('-');
+    const std::string_view base =
+        dash == std::string_view::npos ? canonical_bcp47_tag : canonical_bcp47_tag.substr(0, dash);
+    return std::string(base);
+}
+
+Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(MlKitCBridgeVtable vtable) {
+    if (!vtable.supports_language || !vtable.model_status || !vtable.translate) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "ML Kit C bridge requires supports_language, model_status, and "
+                                "translate callbacks",
+                                "google_mlkit"};
+    }
+    auto state = std::make_shared<CBridgeState>(vtable);
+    return std::shared_ptr<IMlKitPlatformBridge>(
+        std::make_shared<CCallbackMlKitBridge>(std::move(state)));
+}
+
+MlKitEngine::MlKitEngine(std::shared_ptr<IMlKitPlatformBridge> bridge, std::string engine_id,
+                         std::string model_version, MlKitDownloadPolicy download_policy,
+                         std::size_t max_concurrency, std::optional<std::size_t> max_input_bytes)
+    : bridge_(std::move(bridge)),
+      engine_id_(std::move(engine_id)),
+      model_version_(std::move(model_version)),
+      download_policy_(download_policy),
+      max_concurrency_(max_concurrency),
+      max_input_bytes_(max_input_bytes) {}
+
+Result<std::shared_ptr<MlKitEngine>> MlKitEngine::create(
+    std::shared_ptr<IMlKitPlatformBridge> bridge, MlKitEngineConfig config) {
+    if (!bridge) {
+        return TranslationError{TranslationErrorCode::engine_unavailable,
+                                "ML Kit platform bridge must not be null", config.engine_id};
+    }
+    if (config.engine_id.empty() || config.model_version.empty() || config.max_concurrency == 0) {
+        return TranslationError{TranslationErrorCode::invalid_argument, "Invalid MlKitEngineConfig",
+                                config.engine_id};
+    }
+    return std::shared_ptr<MlKitEngine>(new MlKitEngine(
+        std::move(bridge), std::move(config.engine_id), std::move(config.model_version),
+        config.download_policy, config.max_concurrency, config.max_input_bytes));
+}
+
+EngineDescriptor MlKitEngine::descriptor() const {
+    return EngineDescriptor{engine_id_};
+}
+
+bool MlKitEngine::supports(const LanguagePair& languages) const {
+    const LanguagePair mlkit_pair = to_mlkit_pair(languages);
+    if (mlkit_pair.source.empty() || mlkit_pair.target.empty() ||
+        mlkit_pair.source == mlkit_pair.target) {
+        return false;
+    }
+    return bridge_->supports_language(mlkit_pair.source) &&
+           bridge_->supports_language(mlkit_pair.target);
+}
+
+Result<ModelDescriptor> MlKitEngine::resolve_model(const LanguagePair& languages) const {
+    if (!supports(languages)) {
+        return TranslationError{TranslationErrorCode::unsupported_language_pair,
+                                "ML Kit does not support language pair", engine_id_};
+    }
+    const LanguagePair mlkit_pair = to_mlkit_pair(languages);
+    ModelDescriptor desc;
+    desc.model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
+    desc.engine_id = engine_id_;
+    desc.version = model_version_;
+    desc.supported_pairs = {languages};
+    desc.max_concurrency = max_concurrency_;
+    desc.max_input_bytes = max_input_bytes_ ? max_input_bytes_ : bridge_->max_input_bytes();
+    return desc;
+}
+
+Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDescriptor& model,
+                                                                   std::stop_token stop) {
+    if (stop.stop_requested()) {
+        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                engine_id_};
+    }
+    if (model.engine_id != engine_id_ || model.supported_pairs.empty()) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Invalid ML Kit model descriptor", engine_id_};
+    }
+    const LanguagePair mlkit_pair = to_mlkit_pair(model.supported_pairs.front());
+
+    std::lock_guard lock(load_mutex_);
+    if (stop.stop_requested()) {
+        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                engine_id_};
+    }
+    try {
+        auto status = bridge_->model_status(mlkit_pair);
+        if (!status) {
+            auto err = std::move(status).error();
+            if (err.engine_id.empty()) {
+                err.engine_id = engine_id_;
+            }
+            return err;
+        }
+        if (status.value() == MlKitModelStatus::unavailable) {
+            return TranslationError{TranslationErrorCode::unsupported_language_pair,
+                                    "ML Kit model is unavailable for language pair", engine_id_};
+        }
+        if (status.value() != MlKitModelStatus::downloaded) {
+            if (download_policy_ == MlKitDownloadPolicy::require_downloaded) {
+                return TranslationError{TranslationErrorCode::model_not_found,
+                                        "ML Kit model is not downloaded on device", engine_id_};
+            }
+            auto dl = bridge_->ensure_model_downloaded(mlkit_pair, download_policy_, stop);
+            if (!dl) {
+                auto err = std::move(dl).error();
+                if (err.engine_id.empty()) {
+                    err.engine_id = engine_id_;
+                }
+                return err;
+            }
+        }
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                    engine_id_};
+        }
+        return std::unique_ptr<ITranslationModel>(
+            std::make_unique<MlKitTranslationModel>(engine_id_, bridge_, mlkit_pair));
+    } catch (const std::bad_alloc&) {
+        return TranslationError{TranslationErrorCode::insufficient_memory,
+                                "ML Kit model allocation failed", engine_id_};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::model_load_failed,
+                                "Unexpected exception while loading ML Kit model", engine_id_};
+    }
+}
+
+}  // namespace breezly_translate::engines

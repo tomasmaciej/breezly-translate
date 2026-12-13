@@ -1,0 +1,205 @@
+#include "engines/bergamot/bergamot_engine.hpp"
+
+#include <new>
+#include <utility>
+
+namespace breezly_translate::engines {
+namespace {
+
+class UnlinkedBergamotRuntime final : public IBergamotRuntime {
+   public:
+    bool is_available() const noexcept override {
+        return false;
+    }
+
+    Result<std::unique_ptr<IBergamotModelSession>> load_session(const ModelPackageEntry& package,
+                                                                const BergamotRuntimeConfig&,
+                                                                std::stop_token) override {
+        return TranslationError{
+            TranslationErrorCode::engine_unavailable,
+            "Mozilla Bergamot native SDK is not linked (configure "
+            "BREEZLY_TRANSLATE_BERGAMOT_SDK_DIR or inject an IBergamotRuntime)",
+            package.engine_id,
+        };
+    }
+};
+
+class BergamotTranslationModel final : public ITranslationModel {
+   public:
+    BergamotTranslationModel(std::string engine_id, std::unique_ptr<IBergamotModelSession> session)
+        : engine_id_(std::move(engine_id)), session_(std::move(session)) {}
+
+    Result<EngineTranslationResult> translate(const EngineTranslationRequest& request,
+                                              std::stop_token stop) override {
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                    engine_id_};
+        }
+        try {
+            auto translated = session_->translate(request.languages, request.text, stop);
+            if (!translated) {
+                auto err = std::move(translated).error();
+                if (err.engine_id.empty()) {
+                    err.engine_id = engine_id_;
+                }
+                return err;
+            }
+            if (stop.stop_requested()) {
+                return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                        engine_id_};
+            }
+            return EngineTranslationResult{std::move(translated).value()};
+        } catch (const std::bad_alloc&) {
+            return TranslationError{TranslationErrorCode::insufficient_memory,
+                                    "Bergamot allocation failed", engine_id_};
+        } catch (...) {
+            return TranslationError{TranslationErrorCode::internal_error,
+                                    "Unexpected exception in Bergamot translation model",
+                                    engine_id_};
+        }
+    }
+
+   private:
+    std::string engine_id_;
+    std::unique_ptr<IBergamotModelSession> session_;
+};
+
+}  // namespace
+
+std::shared_ptr<IBergamotRuntime> make_native_bergamot_runtime() {
+#if defined(BREEZLY_TRANSLATE_HAS_BERGAMOT_SDK)
+    // Hook for linking Mozilla's bergamot-translator Service/TranslationModel here.
+    return std::make_shared<UnlinkedBergamotRuntime>();
+#else
+    return std::make_shared<UnlinkedBergamotRuntime>();
+#endif
+}
+
+BergamotEngine::BergamotEngine(std::string engine_id, ModelManifest manifest,
+                               bool validate_files_on_load, BergamotRuntimeConfig runtime_config,
+                               std::shared_ptr<IBergamotRuntime> runtime)
+    : engine_id_(std::move(engine_id)),
+      manifest_(std::move(manifest)),
+      validate_files_on_load_(validate_files_on_load),
+      runtime_config_(runtime_config),
+      runtime_(std::move(runtime)) {}
+
+Result<std::shared_ptr<BergamotEngine>> BergamotEngine::create(
+    BergamotEngineConfig config, std::shared_ptr<IBergamotRuntime> runtime) {
+    if (config.engine_id.empty()) {
+        return TranslationError{
+            TranslationErrorCode::invalid_argument, "Bergamot engine_id must not be empty", {}};
+    }
+    if (config.runtime_config.workspace_mb == 0 || config.runtime_config.beam_size == 0 ||
+        config.runtime_config.cpu_threads == 0) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Bergamot runtime_config parameters must be greater than zero",
+                                config.engine_id};
+    }
+
+    ModelManifest manifest;
+    if (config.manifest) {
+        manifest = std::move(*config.manifest);
+    } else if (config.manifest_path) {
+        auto loaded = ModelManifest::load_from_file(*config.manifest_path);
+        if (!loaded) {
+            auto err = std::move(loaded).error();
+            if (err.engine_id.empty()) {
+                err.engine_id = config.engine_id;
+            }
+            return err;
+        }
+        manifest = std::move(loaded).value();
+    } else {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "BergamotEngineConfig requires either manifest or manifest_path",
+                                config.engine_id};
+    }
+
+    if (!runtime) {
+        runtime = make_native_bergamot_runtime();
+    }
+
+    return std::shared_ptr<BergamotEngine>(new BergamotEngine(
+        std::move(config.engine_id), std::move(manifest), config.validate_files_on_load,
+        config.runtime_config, std::move(runtime)));
+}
+
+EngineDescriptor BergamotEngine::descriptor() const {
+    return EngineDescriptor{engine_id_};
+}
+
+bool BergamotEngine::supports(const LanguagePair& languages) const {
+    return manifest_.find_for_pair(engine_id_, languages) != nullptr;
+}
+
+Result<ModelDescriptor> BergamotEngine::resolve_model(const LanguagePair& languages) const {
+    const ModelPackageEntry* entry = manifest_.find_for_pair(engine_id_, languages);
+    if (!entry) {
+        return TranslationError{TranslationErrorCode::model_not_found,
+                                "No Bergamot model registered for language pair", engine_id_};
+    }
+    return entry->to_descriptor();
+}
+
+Result<std::unique_ptr<ITranslationModel>> BergamotEngine::load_model(const ModelDescriptor& model,
+                                                                      std::stop_token stop) {
+    if (stop.stop_requested()) {
+        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                engine_id_};
+    }
+    if (model.engine_id != engine_id_) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "ModelDescriptor engine_id mismatch", engine_id_};
+    }
+    const ModelPackageEntry* entry =
+        manifest_.find_by_id(engine_id_, model.model_id, model.version);
+    if (!entry) {
+        return TranslationError{TranslationErrorCode::model_not_found,
+                                "Bergamot model descriptor not found in manifest", engine_id_};
+    }
+    if (validate_files_on_load_) {
+        auto files_ok = ModelManifest::validate_artifacts_exist(*entry);
+        if (!files_ok) {
+            return std::move(files_ok).error();
+        }
+    }
+    if (stop.stop_requested()) {
+        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                engine_id_};
+    }
+
+    std::lock_guard lock(load_mutex_);
+    if (stop.stop_requested()) {
+        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                engine_id_};
+    }
+    try {
+        auto session = runtime_->load_session(*entry, runtime_config_, stop);
+        if (!session) {
+            auto err = std::move(session).error();
+            if (err.engine_id.empty()) {
+                err.engine_id = engine_id_;
+            }
+            return err;
+        }
+        if (!session.value()) {
+            return TranslationError{TranslationErrorCode::model_load_failed,
+                                    "Bergamot runtime returned a null session", engine_id_};
+        }
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                    engine_id_};
+        }
+        return std::unique_ptr<ITranslationModel>(
+            std::make_unique<BergamotTranslationModel>(engine_id_, std::move(session).value()));
+    } catch (const std::bad_alloc&) {
+        return TranslationError{TranslationErrorCode::insufficient_memory,
+                                "Bergamot model allocation failed", engine_id_};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::model_load_failed,
+                                "Unexpected exception while loading Bergamot model", engine_id_};
+    }
+}
+
+}  // namespace breezly_translate::engines

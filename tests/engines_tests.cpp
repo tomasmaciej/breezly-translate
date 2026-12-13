@@ -1,0 +1,449 @@
+#include <atomic>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+
+#include "breezly_translate/translator.hpp"
+#include "engines/bergamot/bergamot_engine.hpp"
+#include "engines/common/model_manifest.hpp"
+#include "engines/mlkit/mlkit_engine.hpp"
+
+using namespace breezly_translate;
+using namespace breezly_translate::engines;
+
+#define CHECK(expr)                          \
+    do {                                     \
+        if (!(expr)) {                       \
+            throw std::runtime_error(#expr); \
+        }                                    \
+    } while (false)
+
+namespace {
+
+template <typename T>
+void expect_error(const Result<T>& result, TranslationErrorCode code) {
+    CHECK(!result);
+    CHECK(result.error().code == code);
+}
+
+struct TempDir {
+    std::filesystem::path path;
+    explicit TempDir(std::string_view suffix) {
+        path = std::filesystem::temp_directory_path() /
+               ("breezly_engines_test_" + std::string(suffix));
+        std::filesystem::remove_all(path);
+        std::filesystem::create_directories(path);
+    }
+    ~TempDir() {
+        std::error_code ec;
+        std::filesystem::remove_all(path, ec);
+    }
+    std::filesystem::path write_file(const std::filesystem::path& rel, std::string_view content) {
+        const auto full = path / rel;
+        std::filesystem::create_directories(full.parent_path());
+        std::ofstream out(full, std::ios::binary);
+        out.write(content.data(), static_cast<std::streamsize>(content.size()));
+        return full;
+    }
+};
+
+class FakeBergamotSession final : public IBergamotModelSession {
+   public:
+    FakeBergamotSession(std::string model_id, std::atomic<int>& calls, bool throw_on_translate)
+        : model_id_(std::move(model_id)), calls_(calls), throw_on_translate_(throw_on_translate) {}
+
+    Result<std::string> translate(const LanguagePair& pair, std::string_view text,
+                                  std::stop_token stop) override {
+        ++calls_;
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Cancelled", "bergamot"};
+        }
+        if (throw_on_translate_) {
+            throw std::runtime_error("marian internal error");
+        }
+        return "[bergamot:" + model_id_ + ":" + pair.source + "->" + pair.target + "] " +
+               std::string(text);
+    }
+
+   private:
+    std::string model_id_;
+    std::atomic<int>& calls_;
+    bool throw_on_translate_;
+};
+
+class FakeBergamotRuntime final : public IBergamotRuntime {
+   public:
+    std::atomic<int> loads{0};
+    std::atomic<int> calls{0};
+    bool throw_on_load = false;
+    bool throw_on_translate = false;
+    std::filesystem::path last_model_file;
+    std::size_t last_workspace_mb = 0;
+
+    bool is_available() const noexcept override {
+        return true;
+    }
+
+    Result<std::unique_ptr<IBergamotModelSession>> load_session(
+        const ModelPackageEntry& package, const BergamotRuntimeConfig& runtime_config,
+        std::stop_token stop) override {
+        ++loads;
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Cancelled", "bergamot"};
+        }
+        if (throw_on_load) {
+            throw std::runtime_error("corrupted npz weights");
+        }
+        last_model_file = package.artifacts.model_file;
+        last_workspace_mb = runtime_config.workspace_mb;
+        return std::unique_ptr<IBergamotModelSession>(
+            std::make_unique<FakeBergamotSession>(package.model_id, calls, throw_on_translate));
+    }
+};
+
+class FakeMlKitBridge final : public IMlKitPlatformBridge {
+   public:
+    std::unordered_set<std::string> supported{"en", "pl", "de"};
+    std::unordered_set<std::string> downloaded;
+    std::atomic<int> download_calls{0};
+    std::atomic<int> translate_calls{0};
+    MlKitDownloadPolicy last_policy = MlKitDownloadPolicy::require_downloaded;
+    bool fail_download = false;
+
+    static std::string key(const LanguagePair& pair) {
+        return pair.source + "->" + pair.target;
+    }
+
+    bool supports_language(std::string_view code) const override {
+        return supported.contains(std::string(code));
+    }
+
+    Result<MlKitModelStatus> model_status(const LanguagePair& pair) const override {
+        if (!supports_language(pair.source) || !supports_language(pair.target)) {
+            return MlKitModelStatus::unavailable;
+        }
+        return downloaded.contains(key(pair)) ? MlKitModelStatus::downloaded
+                                              : MlKitModelStatus::not_downloaded;
+    }
+
+    Result<std::monostate> ensure_model_downloaded(const LanguagePair& pair,
+                                                   MlKitDownloadPolicy policy,
+                                                   std::stop_token stop) override {
+        ++download_calls;
+        last_policy = policy;
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Download cancelled",
+                                    "google_mlkit"};
+        }
+        if (fail_download) {
+            return TranslationError{TranslationErrorCode::model_load_failed, "No network",
+                                    "google_mlkit"};
+        }
+        downloaded.insert(key(pair));
+        return std::monostate{};
+    }
+
+    Result<std::string> translate(const LanguagePair& pair, std::string_view text,
+                                  std::stop_token stop) override {
+        ++translate_calls;
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Cancelled", "google_mlkit"};
+        }
+        return "[mlkit:" + pair.source + "->" + pair.target + "] " + std::string(text);
+    }
+};
+
+void manifest_parse_and_validation() {
+    TempDir tmp("manifest");
+    tmp.write_file("en-pl/model.bin", "weights");
+    tmp.write_file("en-pl/vocab.spm", "vocab");
+    tmp.write_file("en-pl/lex.bin", "shortlist");
+    const auto manifest_file = tmp.write_file("manifest.ini", R"(
+# Mozilla Bergamot local model bundle
+[model.en-pl-tiny]
+engine = bergamot
+version = 1.2.0
+pairs = EN->PL
+model = en-pl/model.bin
+vocab = en-pl/vocab.spm
+shortlist = en-pl/lex.bin
+resident_memory_bytes = 33554432
+workspace_memory_bytes = 16777216
+max_concurrency = 2
+max_input_bytes = 4096
+)");
+
+    auto loaded = ModelManifest::load_from_file(manifest_file);
+    CHECK(loaded);
+    CHECK(loaded.value().size() == 1);
+    const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
+    CHECK(entry != nullptr);
+    CHECK(entry->model_id == "en-pl-tiny");
+    CHECK(entry->version == "1.2.0");
+    CHECK(entry->resident_memory_bytes == 33554432U);
+    CHECK(entry->max_concurrency == 2U);
+    CHECK(entry->max_input_bytes == 4096U);
+    CHECK(ModelManifest::validate_artifacts_exist(*entry));
+
+    // Invalid manifest cases
+    expect_error(ModelManifest::parse("orphan = value"), TranslationErrorCode::invalid_argument);
+    expect_error(ModelManifest::parse("[model.a]\nengine = bergamot\nversion = 1\npairs = en->en"),
+                 TranslationErrorCode::invalid_argument);
+    expect_error(ModelManifest::parse("\xC0\xAF"), TranslationErrorCode::invalid_utf8);
+    expect_error(ModelManifest::load_from_file(tmp.path / "missing.ini"),
+                 TranslationErrorCode::model_not_found);
+}
+
+void bergamot_lifecycle_and_translation() {
+    TempDir tmp("bergamot_ok");
+    const auto model_bin = tmp.write_file("en-pl/model.bin", "weights");
+    tmp.write_file("en-pl/vocab.spm", "vocab");
+    tmp.write_file("pl-en/model.bin", "weights2");
+    tmp.write_file("pl-en/vocab.spm", "vocab2");
+    const auto manifest_path = tmp.write_file("models.manifest", R"(
+[model.en-pl]
+engine = bergamot
+version = 2.0
+pairs = en->pl
+model = en-pl/model.bin
+vocab = en-pl/vocab.spm
+
+[model.pl-en]
+engine = bergamot
+version = 2.0
+pairs = pl->en
+model = pl-en/model.bin
+vocab = pl-en/vocab.spm
+)");
+
+    auto runtime = std::make_shared<FakeBergamotRuntime>();
+    BergamotEngineConfig cfg;
+    cfg.manifest_path = manifest_path;
+    cfg.runtime_config.workspace_mb = 32;
+
+    auto engine_res = BergamotEngine::create(cfg, runtime);
+    CHECK(engine_res);
+    auto engine = std::move(engine_res).value();
+    CHECK(engine->descriptor().engine_id == "bergamot");
+    CHECK(engine->supports({"en", "pl"}));
+    CHECK(!engine->supports({"en", "de"}));
+
+    auto cache = std::make_shared<TranslationCache>();
+    Translator translator(engine, {}, {}, cache);
+
+    const auto r1 = translator.translate({"Hello world", {"en", "pl"}});
+    CHECK(r1);
+    CHECK(r1.value().engine_id == "bergamot");
+    CHECK(r1.value().model_id == "en-pl");
+    CHECK(r1.value().model_version == "2.0");
+    CHECK(r1.value().text == "[bergamot:en-pl:en->pl] Hello world");
+    CHECK(runtime->last_model_file == model_bin);
+    CHECK(runtime->last_workspace_mb == 32U);
+    CHECK(runtime->loads == 1);
+
+    // Cache hit avoids calling runtime again
+    const auto r2 = translator.translate({"Hello world", {"en", "pl"}});
+    CHECK(r2 && r2.value().from_cache);
+    CHECK(runtime->calls == 1);
+
+    // Streaming with Bergamot engine
+    auto stream = translator.create_stream({"pl", "en"}).value();
+    auto s1 = stream.push("Cześć. ");
+    CHECK(s1 && s1.value().size() == 1);
+    CHECK(s1.value()[0].text == "[bergamot:pl-en:pl->en] Cześć.");
+    CHECK(stream.finish());
+    CHECK(runtime->loads == 2);
+}
+
+void bergamot_errors_and_cancellation() {
+    TempDir tmp("bergamot_err");
+    const auto manifest_path = tmp.write_file("models.manifest", R"(
+[model.en-pl]
+engine = bergamot
+version = 1.0
+pairs = en->pl
+model = en-pl/missing.bin
+vocab = en-pl/vocab.spm
+)");
+
+    // Missing model artifact on disk fails with model_not_found
+    auto runtime = std::make_shared<FakeBergamotRuntime>();
+    BergamotEngineConfig cfg;
+    cfg.manifest_path = manifest_path;
+    auto engine = BergamotEngine::create(cfg, runtime).value();
+    Translator translator(engine);
+    expect_error(translator.translate({"Hello", {"en", "pl"}}),
+                 TranslationErrorCode::model_not_found);
+    CHECK(runtime->loads == 0);
+
+    // Create missing files, test exception mapping & cancellation
+    tmp.write_file("en-pl/missing.bin", "w");
+    tmp.write_file("en-pl/vocab.spm", "v");
+
+    runtime->throw_on_load = true;
+    expect_error(translator.translate({"Hello", {"en", "pl"}}),
+                 TranslationErrorCode::model_load_failed);
+    runtime->throw_on_load = false;
+
+    runtime->throw_on_translate = true;
+    expect_error(translator.translate({"Hello", {"en", "pl"}}),
+                 TranslationErrorCode::internal_error);
+    runtime->throw_on_translate = false;
+
+    // Default unlinked native runtime returns engine_unavailable cleanly
+    auto unlinked = BergamotEngine::create(cfg).value();
+    expect_error(Translator(unlinked).translate({"Hello", {"en", "pl"}}),
+                 TranslationErrorCode::engine_unavailable);
+
+    // Pre-cancelled stop token
+    std::stop_source stop;
+    stop.request_stop();
+    expect_error(translator.translate({"Hello", {"en", "pl"}}, stop.get_token()),
+                 TranslationErrorCode::cancelled);
+}
+
+void mlkit_offline_and_download_policy() {
+    auto bridge = std::make_shared<FakeMlKitBridge>();
+
+    // Offline-first default: not downloaded -> model_not_found without triggering download
+    auto offline_engine = MlKitEngine::create(bridge).value();
+    Translator offline_translator(offline_engine);
+    expect_error(offline_translator.translate({"Hello", {"en-US", "pl"}}),
+                 TranslationErrorCode::model_not_found);
+    CHECK(bridge->download_calls == 0);
+
+    // On-demand Wi-Fi download policy
+    MlKitEngineConfig dl_cfg;
+    dl_cfg.download_policy = MlKitDownloadPolicy::download_on_demand_wifi_only;
+    auto online_engine = MlKitEngine::create(bridge, dl_cfg).value();
+    Translator translator(online_engine);
+
+    auto glossary = std::make_shared<Glossary>(LanguagePair{"en-US", "pl"});
+    CHECK(glossary->add_rule("Mana", "ManaPL"));
+    TranslationOptions opts;
+    opts.glossary = glossary;
+    opts.placeholder_protection = PlaceholderProtectionOptions{};
+
+    const auto res = translator.translate({"Use Mana {hero}", {"en-US", "pl"}, opts});
+    CHECK(res);
+    CHECK(res.value().engine_id == "google_mlkit");
+    CHECK(res.value().model_id == "mlkit-en-pl");
+    CHECK(res.value().text == "[mlkit:en->pl] Use ManaPL {hero}");
+    CHECK(bridge->download_calls == 1);
+    CHECK(bridge->last_policy == MlKitDownloadPolicy::download_on_demand_wifi_only);
+
+    // Now downloaded -> offline engine also succeeds with zero extra downloads
+    const auto res_offline = offline_translator.translate({"Hello", {"en-US", "pl"}});
+    CHECK(res_offline && res_offline.value().text == "[mlkit:en->pl] Hello");
+    CHECK(bridge->download_calls == 1);
+
+    // Unsupported language fails cleanly
+    expect_error(translator.translate({"Hello", {"en", "ja"}}),
+                 TranslationErrorCode::unsupported_language_pair);
+}
+
+struct CMlKitCtx {
+    bool downloaded = false;
+    int destroyed = 0;
+    int downloads = 0;
+};
+
+bool c_mlkit_supports(void*, const char* code) {
+    return std::strcmp(code, "en") == 0 || std::strcmp(code, "pl") == 0;
+}
+
+int c_mlkit_status(void* user_data, const char*, const char*) {
+    auto* ctx = static_cast<CMlKitCtx*>(user_data);
+    return ctx->downloaded ? 0 : 1;
+}
+
+int c_mlkit_download(void* user_data, const char*, const char*, bool) {
+    auto* ctx = static_cast<CMlKitCtx*>(user_data);
+    ++ctx->downloads;
+    ctx->downloaded = true;
+    return 0;
+}
+
+int c_mlkit_translate(void*, const char*, const char*, const char* text, size_t text_len,
+                      char* out_buf, size_t out_cap, size_t* out_written) {
+    // Emit a string larger than initial capacity to exercise retry growth path
+    std::string output = "CBRIDGE:" + std::string(text, text_len) + std::string(120, '!');
+    *out_written = output.size();
+    if (!out_buf || out_cap <= output.size()) {
+        return -2;
+    }
+    std::memcpy(out_buf, output.data(), output.size() + 1);
+    return 0;
+}
+
+void c_mlkit_destroy(void* user_data) {
+    auto* ctx = static_cast<CMlKitCtx*>(user_data);
+    ++ctx->destroyed;
+}
+
+void mlkit_c_bridge_and_cancellation() {
+    CMlKitCtx ctx;
+    {
+        MlKitCBridgeVtable vtable;
+        vtable.supports_language = c_mlkit_supports;
+        vtable.model_status = c_mlkit_status;
+        vtable.ensure_downloaded = c_mlkit_download;
+        vtable.translate = c_mlkit_translate;
+        vtable.destroy_user_data = c_mlkit_destroy;
+        vtable.user_data = &ctx;
+
+        auto bridge = make_c_mlkit_bridge(vtable);
+        CHECK(bridge);
+        MlKitEngineConfig cfg;
+        cfg.download_policy = MlKitDownloadPolicy::download_on_demand_any_network;
+        auto engine = MlKitEngine::create(std::move(bridge).value(), cfg).value();
+        Translator translator(engine);
+
+        const auto res = translator.translate({"Hi", {"en", "pl"}});
+        CHECK(res);
+        CHECK(ctx.downloads == 1);
+        CHECK(res.value().text == "CBRIDGE:Hi" + std::string(120, '!'));
+
+        std::stop_source stop;
+        stop.request_stop();
+        expect_error(translator.translate({"Hi", {"en", "pl"}}, stop.get_token()),
+                     TranslationErrorCode::cancelled);
+    }
+    CHECK(ctx.destroyed == 1);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::pair<std::string_view, void (*)()> tests[] = {
+        {"manifest_parse_and_validation", manifest_parse_and_validation},
+        {"bergamot_lifecycle_and_translation", bergamot_lifecycle_and_translation},
+        {"bergamot_errors_and_cancellation", bergamot_errors_and_cancellation},
+        {"mlkit_offline_and_download_policy", mlkit_offline_and_download_policy},
+        {"mlkit_c_bridge_and_cancellation", mlkit_c_bridge_and_cancellation},
+    };
+    if (argc != 2) {
+        return 2;
+    }
+    for (const auto& [name, run] : tests) {
+        if (name == argv[1]) {
+            try {
+                run();
+                return 0;
+            } catch (const std::exception& e) {
+                std::cerr << name << ": " << e.what() << '\n';
+                return 1;
+            }
+        }
+    }
+    return 2;
+}

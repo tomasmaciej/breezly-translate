@@ -90,7 +90,7 @@ static bt_engine_t* make_mock_engine(mock_ctx_t* ctx) {
 }
 
 static void test_basic_and_version(void) {
-    CHECK(strcmp(bt_version_string(), "0.7.0") == 0);
+    CHECK(strcmp(bt_version_string(), "0.8.0") == 0);
 
     mock_ctx_t ctx = {0};
     ctx.prefix = "PL:";
