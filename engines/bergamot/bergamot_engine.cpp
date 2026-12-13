@@ -1,9 +1,9 @@
-#include "engines/bergamot/bergamot_engine.hpp"
+#include "breezly/engines/bergamot/bergamot_engine.hpp"
 
 #include <new>
 #include <utility>
 
-namespace breezly_translate::engines {
+namespace breezly::engines {
 namespace {
 
 class UnlinkedBergamotRuntime final : public IBergamotRuntime {
@@ -18,7 +18,7 @@ class UnlinkedBergamotRuntime final : public IBergamotRuntime {
         return TranslationError{
             TranslationErrorCode::engine_unavailable,
             "Mozilla Bergamot native SDK is not linked (configure "
-            "BREEZLY_TRANSLATE_BERGAMOT_SDK_DIR or inject an IBergamotRuntime)",
+            "BREEZLY_BERGAMOT_SDK_DIR or inject an IBergamotRuntime)",
             package.engine_id,
         };
     }
@@ -67,7 +67,7 @@ class BergamotTranslationModel final : public ITranslationModel {
 }  // namespace
 
 std::shared_ptr<IBergamotRuntime> make_native_bergamot_runtime() {
-#if defined(BREEZLY_TRANSLATE_HAS_BERGAMOT_SDK)
+#if defined(BREEZLY_HAS_BERGAMOT_SDK)
     // Hook for linking Mozilla's bergamot-translator Service/TranslationModel here.
     return std::make_shared<UnlinkedBergamotRuntime>();
 #else
@@ -202,4 +202,4 @@ Result<std::unique_ptr<ITranslationModel>> BergamotEngine::load_model(const Mode
     }
 }
 
-}  // namespace breezly_translate::engines
+}  // namespace breezly::engines

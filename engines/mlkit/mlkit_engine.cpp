@@ -1,9 +1,9 @@
-#include "engines/mlkit/mlkit_engine.hpp"
+#include "breezly/engines/mlkit/mlkit_engine.hpp"
 
 #include <new>
 #include <utility>
 
-namespace breezly_translate::engines {
+namespace breezly::engines {
 namespace {
 
 struct CBridgeState {
@@ -306,4 +306,4 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
     }
 }
 
-}  // namespace breezly_translate::engines
+}  // namespace breezly::engines

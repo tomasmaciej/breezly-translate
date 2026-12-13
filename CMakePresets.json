@@ -18,7 +18,7 @@
       "name": "sanitizers",
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/sanitizers",
-      "cacheVariables": { "BREEZLY_TRANSLATE_ENABLE_SANITIZERS": "ON" }
+      "cacheVariables": { "BREEZLY_ENABLE_SANITIZERS": "ON" }
     }
   ],
   "buildPresets": [

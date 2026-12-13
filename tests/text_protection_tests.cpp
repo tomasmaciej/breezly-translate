@@ -5,10 +5,10 @@
 #include <utility>
 #include <vector>
 
-#include "breezly_translate/text/glossary.hpp"
-#include "breezly_translate/text/placeholder_protection.hpp"
+#include "breezly/text/glossary.hpp"
+#include "breezly/text/placeholder_protection.hpp"
 
-using namespace breezly_translate;
+using namespace breezly;
 
 #define CHECK(expr)                          \
     do {                                     \

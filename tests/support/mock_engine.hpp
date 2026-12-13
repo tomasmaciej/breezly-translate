@@ -4,9 +4,9 @@
 #include <functional>
 #include <stdexcept>
 
-#include "breezly_translate/engine/translation_engine.hpp"
+#include "breezly/engine/translation_engine.hpp"
 
-namespace breezly_translate::test {
+namespace breezly::test {
 
 struct MockState {
     std::atomic<int> loads{0};
@@ -94,4 +94,4 @@ class MockEngine final : public ITranslationEngine {
     }
 };
 
-}  // namespace breezly_translate::test
+}  // namespace breezly::test

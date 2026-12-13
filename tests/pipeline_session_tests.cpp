@@ -9,11 +9,11 @@
 #include <utility>
 #include <vector>
 
-#include "breezly_translate/translator.hpp"
+#include "breezly/translator.hpp"
 #include "support/mock_engine.hpp"
 
-using namespace breezly_translate;
-using breezly_translate::test::MockEngine;
+using namespace breezly;
+using breezly::test::MockEngine;
 using namespace std::chrono_literals;
 
 #define CHECK(expr)                          \

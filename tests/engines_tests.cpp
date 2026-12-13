@@ -12,13 +12,13 @@
 #include <utility>
 #include <vector>
 
-#include "breezly_translate/translator.hpp"
-#include "engines/bergamot/bergamot_engine.hpp"
-#include "engines/common/model_manifest.hpp"
-#include "engines/mlkit/mlkit_engine.hpp"
+#include "breezly/engines/bergamot/bergamot_engine.hpp"
+#include "breezly/engines/common/model_manifest.hpp"
+#include "breezly/engines/mlkit/mlkit_engine.hpp"
+#include "breezly/translator.hpp"
 
-using namespace breezly_translate;
-using namespace breezly_translate::engines;
+using namespace breezly;
+using namespace breezly::engines;
 
 #define CHECK(expr)                          \
     do {                                     \

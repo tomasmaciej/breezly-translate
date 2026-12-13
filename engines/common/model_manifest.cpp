@@ -1,4 +1,4 @@
-#include "engines/common/model_manifest.hpp"
+#include "breezly/engines/common/model_manifest.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -7,9 +7,9 @@
 #include <unordered_set>
 #include <utility>
 
-#include "breezly_translate/text/utf8.hpp"
+#include "breezly/text/utf8.hpp"
 
-namespace breezly_translate::engines {
+namespace breezly::engines {
 namespace {
 
 std::string_view trim(std::string_view sv) noexcept {
@@ -369,4 +369,4 @@ Result<std::monostate> ModelManifest::validate_artifacts_exist(const ModelPackag
     return std::monostate{};
 }
 
-}  // namespace breezly_translate::engines
+}  // namespace breezly::engines

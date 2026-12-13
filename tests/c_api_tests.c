@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "breezly_translate.h"
+#include "breezly.h"
 
 #define CHECK(expr)                                                            \
     do {                                                                       \
