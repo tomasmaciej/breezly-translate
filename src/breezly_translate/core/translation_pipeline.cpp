@@ -1,5 +1,6 @@
 #include "breezly_translate/core/translation_pipeline.hpp"
 
+#include <algorithm>
 #include <new>
 #include <unordered_map>
 #include <utility>
@@ -8,6 +9,20 @@
 #include "breezly_translate/text/utf8.hpp"
 
 namespace breezly_translate::detail {
+namespace {
+
+bool is_auto_language(std::string_view tag) noexcept {
+    if (tag.size() != 4) {
+        return false;
+    }
+    auto lower = [](char c) -> char {
+        return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+    };
+    return lower(tag[0]) == 'a' && lower(tag[1]) == 'u' && lower(tag[2]) == 't' &&
+           lower(tag[3]) == 'o';
+}
+
+}  // namespace
 
 Result<std::monostate> validate_translation_options(const LanguagePair& normalized_pair,
                                                     const TranslationOptions& options) {
@@ -51,7 +66,8 @@ Result<std::monostate> validate_translation_options(const LanguagePair& normaliz
 Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend>& backend,
                                        IModelProvider& provider, const TranslatorConfig& config,
                                        const TranslationRequest& request, std::stop_token stop,
-                                       TranslationCache* cache, const LanguageRegistry* registry) {
+                                       TranslationCache* cache, const LanguageRegistry* registry,
+                                       const ILanguageDetector* detector) {
     std::string backend_id;
     const auto fail = [&](TranslationErrorCode code,
                           const char* message) -> Result<TranslationResult> {
@@ -74,17 +90,59 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationBackend
         if (!is_valid_utf8(request.text)) {
             return fail(TranslationErrorCode::invalid_utf8, "Input is not valid UTF-8");
         }
-        auto source = registry ? registry->resolve_tag(request.languages.source)
-                               : normalize_language_tag(request.languages.source);
+
         auto target = registry ? registry->resolve_tag(request.languages.target)
                                : normalize_language_tag(request.languages.target);
-        if (!source) {
-            return std::move(source).error();
-        }
         if (!target) {
             return std::move(target).error();
         }
-        LanguagePair pair{std::move(source).value(), std::move(target).value()};
+
+        LanguageTag resolved_source;
+        if (is_auto_language(request.languages.source)) {
+            if (!detector) {
+                return fail(TranslationErrorCode::unsupported_language,
+                            "Language detection is not configured");
+            }
+            if (request.text.empty()) {
+                return fail(TranslationErrorCode::unsupported_language,
+                            "Cannot detect source language for empty input");
+            }
+            LanguageDetectionOptions det_opts;
+            if (registry) {
+                for (const auto& reg_pair : registry->pairs()) {
+                    if (reg_pair.target == target.value()) {
+                        det_opts.allowed_languages.push_back(reg_pair.source);
+                    }
+                }
+                // Allow target language itself so identity no-op works cleanly.
+                if (std::find(det_opts.allowed_languages.begin(), det_opts.allowed_languages.end(),
+                              target.value()) == det_opts.allowed_languages.end()) {
+                    det_opts.allowed_languages.push_back(target.value());
+                }
+            }
+            auto detected = detector->detect(request.text, det_opts);
+            if (!detected) {
+                return std::move(detected).error();
+            }
+            if (!detected.value().is_reliable || detected.value().language == "und") {
+                return fail(TranslationErrorCode::unsupported_language,
+                            "Unable to reliably detect source language");
+            }
+            auto norm_detected = normalize_language_tag(detected.value().language);
+            if (!norm_detected) {
+                return std::move(norm_detected).error();
+            }
+            resolved_source = std::move(norm_detected).value();
+        } else {
+            auto source = registry ? registry->resolve_tag(request.languages.source)
+                                   : normalize_language_tag(request.languages.source);
+            if (!source) {
+                return std::move(source).error();
+            }
+            resolved_source = std::move(source).value();
+        }
+
+        LanguagePair pair{std::move(resolved_source), std::move(target).value()};
         auto options_valid = validate_translation_options(pair, request.options);
         if (!options_valid) {
             return std::move(options_valid).error();

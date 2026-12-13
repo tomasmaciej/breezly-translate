@@ -10,12 +10,14 @@ namespace breezly_translate {
 Translator::Translator(std::shared_ptr<ITranslationBackend> backend, TranslatorConfig config,
                        std::shared_ptr<IModelProvider> provider,
                        std::shared_ptr<TranslationCache> cache,
-                       std::shared_ptr<const LanguageRegistry> registry)
+                       std::shared_ptr<const LanguageRegistry> registry,
+                       std::shared_ptr<const ILanguageDetector> detector)
     : backend_(std::move(backend)),
       config_(config),
       provider_(provider ? std::move(provider) : std::make_shared<StandaloneModelProvider>()),
       cache_(std::move(cache)),
-      registry_(std::move(registry)) {}
+      registry_(std::move(registry)),
+      detector_(detector ? std::move(detector) : std::make_shared<HeuristicLanguageDetector>()) {}
 
 Result<LanguagePair> Translator::resolve_requested_pair(const LanguagePair& languages) const {
     auto source = registry_ ? registry_->resolve_tag(languages.source)
@@ -37,10 +39,19 @@ Result<LanguagePair> Translator::resolve_requested_pair(const LanguagePair& lang
     return normalized;
 }
 
+Result<LanguageDetectionResult> Translator::detect_language(
+    std::string_view text, const LanguageDetectionOptions& options) const {
+    if (!detector_) {
+        return TranslationError{
+            TranslationErrorCode::unsupported_language, "Language detection is not configured", {}};
+    }
+    return detector_->detect(text, options);
+}
+
 Result<TranslationResult> Translator::translate(const TranslationRequest& request,
                                                 std::stop_token stop) const {
     return detail::run_pipeline(backend_, *provider_, config_, request, stop, cache_.get(),
-                                registry_.get());
+                                registry_.get(), detector_.get());
 }
 
 Result<TranslationSession> Translator::create_session(const LanguagePair& languages,

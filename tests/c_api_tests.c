@@ -90,7 +90,7 @@ static bt_backend_t* make_mock_backend(mock_ctx_t* ctx) {
 }
 
 static void test_basic_and_version(void) {
-    CHECK(strcmp(bt_version_string(), "0.6.0") == 0);
+    CHECK(strcmp(bt_version_string(), "0.7.0") == 0);
 
     mock_ctx_t ctx = {0};
     ctx.prefix = "PL:";
@@ -113,6 +113,12 @@ static void test_basic_and_version(void) {
     CHECK(strcmp(res.model_version, "2") == 0);
     CHECK(!res.from_cache);
     bt_translation_result_free(&res);
+
+    bt_language_detection_result_t det = {0};
+    const char* pl_sample = "Dzień dobry, dziękuję bardzo za pomoc!";
+    CHECK(bt_detect_language(pl_sample, strlen(pl_sample), &det, &err) == BT_OK);
+    CHECK(strcmp(det.language, "pl") == 0 && det.is_reliable && det.confidence >= 0.5f);
+    bt_language_detection_result_free(&det);
 
     bt_translator_destroy(translator);
     CHECK(ctx.destroyed == 1);

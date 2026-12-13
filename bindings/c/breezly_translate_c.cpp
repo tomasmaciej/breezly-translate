@@ -64,6 +64,8 @@ bt_status_t to_c_status(TranslationErrorCode code) noexcept {
             return BT_ERR_INVALID_ARGUMENT;
         case TranslationErrorCode::invalid_utf8:
             return BT_ERR_INVALID_UTF8;
+        case TranslationErrorCode::unsupported_language:
+            return BT_ERR_UNSUPPORTED_LANGUAGE;
         case TranslationErrorCode::unsupported_language_pair:
             return BT_ERR_UNSUPPORTED_LANGUAGE_PAIR;
         case TranslationErrorCode::backend_unavailable:
@@ -98,6 +100,8 @@ TranslationErrorCode from_c_status(bt_status_t status) noexcept {
             return TranslationErrorCode::invalid_argument;
         case BT_ERR_INVALID_UTF8:
             return TranslationErrorCode::invalid_utf8;
+        case BT_ERR_UNSUPPORTED_LANGUAGE:
+            return TranslationErrorCode::unsupported_language;
         case BT_ERR_UNSUPPORTED_LANGUAGE_PAIR:
             return TranslationErrorCode::unsupported_language_pair;
         case BT_ERR_BACKEND_UNAVAILABLE:
@@ -325,7 +329,7 @@ class CallbackBackend final : public ITranslationBackend {
 extern "C" {
 
 const char* bt_version_string(void) {
-    return "0.6.0";
+    return "0.7.0";
 }
 
 bt_translator_config_t bt_translator_config_default(void) {
@@ -389,6 +393,47 @@ void bt_translation_result_free(bt_translation_result_t* result) {
     std::free(result->model_id);
     std::free(result->model_version);
     std::memset(result, 0, sizeof(*result));
+}
+
+void bt_language_detection_result_free(bt_language_detection_result_t* result) {
+    if (!result) {
+        return;
+    }
+    std::free(result->language);
+    result->language = nullptr;
+    result->confidence = 0.0f;
+    result->is_reliable = false;
+}
+
+bt_status_t bt_detect_language(const char* text, size_t text_len,
+                               bt_language_detection_result_t* out_result, bt_error_t* out_error) {
+    clear_error_if_present(out_error);
+    if (!out_result || (!text && text_len > 0)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Null argument passed to bt_detect_language");
+    }
+    std::memset(out_result, 0, sizeof(*out_result));
+    try {
+        const HeuristicLanguageDetector detector;
+        const std::string_view view = text ? std::string_view(text, text_len) : std::string_view{};
+        auto res = detector.detect(view);
+        if (!res) {
+            return set_error(out_error, res.error());
+        }
+        out_result->language = dup_string(res.value().language);
+        if (!out_result->language) {
+            return set_error(out_error, BT_ERR_INSUFFICIENT_MEMORY,
+                             "Failed to allocate detected language string");
+        }
+        out_result->confidence = res.value().confidence;
+        out_result->is_reliable = res.value().is_reliable;
+        return BT_OK;
+    } catch (const std::bad_alloc&) {
+        return set_error(out_error, BT_ERR_INSUFFICIENT_MEMORY, "Allocation failed");
+    } catch (...) {
+        return set_error(out_error, BT_ERR_INTERNAL_ERROR,
+                         "Unexpected error during language detection");
+    }
 }
 
 void bt_translation_result_list_free(bt_translation_result_list_t* list) {

@@ -1,0 +1,176 @@
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "breezly_translate/language/language_detector.hpp"
+#include "breezly_translate/translator.hpp"
+#include "support/mock_backend.hpp"
+
+using namespace breezly_translate;
+using breezly_translate::test::MockBackend;
+
+#define CHECK(expr)                          \
+    do {                                     \
+        if (!(expr)) {                       \
+            throw std::runtime_error(#expr); \
+        }                                    \
+    } while (false)
+
+namespace {
+
+template <typename T>
+void expect_error(const Result<T>& result, TranslationErrorCode code) {
+    CHECK(!result);
+    CHECK(result.error().code == code);
+}
+
+void detect_scripts() {
+    HeuristicLanguageDetector detector;
+
+    const auto ja = detector.detect("こんにちは、世界！今日はいい天気ですね。");
+    CHECK(ja && ja.value().language == "ja" && ja.value().is_reliable);
+
+    const auto zh = detector.detect("今天天气很好，我们去公园吧。");
+    CHECK(zh && zh.value().language == "zh" && zh.value().is_reliable);
+
+    const auto ko = detector.detect("안녕하세요, 반갑습니다!");
+    CHECK(ko && ko.value().language == "ko" && ko.value().is_reliable);
+
+    const auto uk = detector.detect("Привіт, як твої справи? Це українська мова.");
+    CHECK(uk && uk.value().language == "uk" && uk.value().is_reliable);
+
+    const auto ru = detector.detect("Привет, как дела? Это русский язык.");
+    CHECK(ru && ru.value().language == "ru" && ru.value().is_reliable);
+
+    const auto el = detector.detect("Καλημέρα, τι κάνεις;");
+    CHECK(el && el.value().language == "el" && el.value().is_reliable);
+
+    const auto ar = detector.detect("مرحبا بالعالم");
+    CHECK(ar && ar.value().language == "ar" && ar.value().is_reliable);
+}
+
+void detect_latin_languages() {
+    HeuristicLanguageDetector detector;
+
+    const auto pl = detector.detect("Dzień dobry, czy możesz przetłumaczyć ten tekst na polski?");
+    CHECK(pl && pl.value().language == "pl" && pl.value().is_reliable);
+
+    const auto en = detector.detect("Hello world, please translate this sentence with care.");
+    CHECK(en && en.value().language == "en" && en.value().is_reliable);
+
+    const auto de = detector.detect("Guten Morgen, das ist eine sehr gute Übersetzung.");
+    CHECK(de && de.value().language == "de" && de.value().is_reliable);
+
+    const auto fr = detector.detect("Bonjour tout le monde, merci pour votre aide aujourd'hui.");
+    CHECK(fr && fr.value().language == "fr" && fr.value().is_reliable);
+
+    const auto es = detector.detect("¡Hola! Muchas gracias por tu ayuda con este texto.");
+    CHECK(es && es.value().language == "es" && es.value().is_reliable);
+
+    const auto it = detector.detect("Buongiorno a tutti, grazie mille per questo aiuto.");
+    CHECK(it && it.value().language == "it" && it.value().is_reliable);
+
+    const auto pt = detector.detect("Olá, muito obrigado pela sua ajuda com a tradução.");
+    CHECK(pt && pt.value().language == "pt" && pt.value().is_reliable);
+}
+
+void detect_validation_and_undetermined() {
+    HeuristicLanguageDetector detector;
+
+    expect_error(detector.detect("\xC0\xAF"), TranslationErrorCode::invalid_utf8);
+    expect_error(detector.detect("Hello", {.max_candidates = 0}),
+                 TranslationErrorCode::invalid_argument);
+    expect_error(detector.detect("Hello", {.min_confidence = 1.5f}),
+                 TranslationErrorCode::invalid_argument);
+    expect_error(detector.detect("Hello", {.allowed_languages = {"bad_tag"}}),
+                 TranslationErrorCode::invalid_argument);
+
+    const auto empty = detector.detect("");
+    CHECK(empty && empty.value().language == "und" && !empty.value().is_reliable);
+
+    const auto nums = detector.detect("12345 67890 !!! 🌍");
+    CHECK(nums && nums.value().language == "und" && !nums.value().is_reliable);
+}
+
+void detect_allowed_languages_filter() {
+    HeuristicLanguageDetector detector;
+    const auto res = detector.detect(
+        "Hello world, this is a test.",
+        {.max_candidates = 2, .min_confidence = 0.5f, .allowed_languages = {"en-US", "pl"}});
+    CHECK(res && res.value().language == "en-US" && res.value().is_reliable);
+    CHECK(res.value().candidates.size() <= 2);
+}
+
+void auto_detect_pipeline_and_custom_detector() {
+    auto backend = std::make_shared<MockBackend>();
+    backend->state->on_translate = [](const auto& req, auto) -> Result<BackendTranslationResult> {
+        return BackendTranslationResult{"[" + req.languages.source + "->" + req.languages.target +
+                                        "] " + std::string(req.text)};
+    };
+
+    Translator translator(backend);
+
+    // Auto-detect English -> Polish
+    const auto r_en = translator.translate({"Hello world, this is a simple test.", {"auto", "pl"}});
+    CHECK(r_en);
+    CHECK(r_en.value().languages == (LanguagePair{"en", "pl"}));
+    CHECK(r_en.value().text == "[en->pl] Hello world, this is a simple test.");
+
+    // Auto-detect Polish -> Polish hits identity no-op without calling backend
+    const int calls_before = backend->state->calls.load();
+    const auto r_id =
+        translator.translate({"Dzień dobry, dziękuję bardzo za pomoc!", {"AUTO", "pl"}});
+    CHECK(r_id);
+    CHECK(r_id.value().languages == (LanguagePair{"pl", "pl"}));
+    CHECK(r_id.value().backend_id.empty());
+    CHECK(backend->state->calls.load() == calls_before);
+
+    // Undetermined input fails with unsupported_language
+    expect_error(translator.translate({"12345 !!!", {"auto", "pl"}}),
+                 TranslationErrorCode::unsupported_language);
+    expect_error(translator.translate({"", {"auto", "pl"}}),
+                 TranslationErrorCode::unsupported_language);
+
+    // Custom injected detector
+    class FixedDetector final : public ILanguageDetector {
+       public:
+        Result<LanguageDetectionResult> detect(std::string_view,
+                                               const LanguageDetectionOptions&) const override {
+            return LanguageDetectionResult{"pl", 0.99f, true, {{"pl", 0.99f}}};
+        }
+    };
+    Translator custom_translator(backend, {}, {}, {}, {}, std::make_shared<FixedDetector>());
+    const auto r_custom = custom_translator.translate({"xyz", {"auto", "en"}});
+    CHECK(r_custom && r_custom.value().languages == (LanguagePair{"pl", "en"}));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const std::pair<std::string_view, void (*)()> tests[] = {
+        {"detect_scripts", detect_scripts},
+        {"detect_latin_languages", detect_latin_languages},
+        {"detect_validation_and_undetermined", detect_validation_and_undetermined},
+        {"detect_allowed_languages_filter", detect_allowed_languages_filter},
+        {"auto_detect_pipeline_and_custom_detector", auto_detect_pipeline_and_custom_detector},
+    };
+    if (argc != 2) {
+        return 2;
+    }
+    for (const auto& [name, run] : tests) {
+        if (name == argv[1]) {
+            try {
+                run();
+                return 0;
+            } catch (const std::exception& e) {
+                std::cerr << name << ": " << e.what() << '\n';
+                return 1;
+            }
+        }
+    }
+    return 2;
+}

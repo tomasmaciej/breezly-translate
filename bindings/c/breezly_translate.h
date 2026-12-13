@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #define BT_VERSION_MAJOR 0
-#define BT_VERSION_MINOR 6
+#define BT_VERSION_MINOR 7
 #define BT_VERSION_PATCH 0
 
 typedef enum bt_status {
@@ -41,6 +41,7 @@ typedef enum bt_status {
     BT_ERR_INVALID_STREAM_STATE = 12,
     BT_ERR_CANCELLED = 13,
     BT_ERR_INTERNAL_ERROR = 14,
+    BT_ERR_UNSUPPORTED_LANGUAGE = 15,
 } bt_status_t;
 
 typedef enum bt_stream_state {
@@ -113,6 +114,12 @@ typedef struct bt_translation_result {
     bool from_cache;
 } bt_translation_result_t;
 
+typedef struct bt_language_detection_result {
+    char* language;
+    float confidence;
+    bool is_reliable;
+} bt_language_detection_result_t;
+
 typedef struct bt_translation_result_list {
     bt_translation_result_t* items;
     size_t count;
@@ -155,6 +162,12 @@ BT_API bt_stream_options_t bt_stream_options_default(void);
 BT_API void bt_error_clear(bt_error_t* error);
 BT_API void bt_translation_result_free(bt_translation_result_t* result);
 BT_API void bt_translation_result_list_free(bt_translation_result_list_t* list);
+BT_API void bt_language_detection_result_free(bt_language_detection_result_t* result);
+
+/* Language detection */
+BT_API bt_status_t bt_detect_language(const char* text, size_t text_len,
+                                      bt_language_detection_result_t* out_result,
+                                      bt_error_t* out_error);
 
 /* Cancellation token (thread-safe trigger via bt_cancel_token_cancel) */
 BT_API bt_cancel_token_t* bt_cancel_token_create(void);

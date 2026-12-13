@@ -7,6 +7,7 @@ namespace breezly_translate {
 enum class TranslationErrorCode {
     invalid_argument,
     invalid_utf8,
+    unsupported_language,
     unsupported_language_pair,
     backend_unavailable,
     model_not_found,

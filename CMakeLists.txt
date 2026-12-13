@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(BreezlyTranslate VERSION 0.6.0 LANGUAGES C CXX)
+project(BreezlyTranslate VERSION 0.7.0 LANGUAGES C CXX)
 
 option(BREEZLY_TRANSLATE_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 option(BREEZLY_TRANSLATE_BUILD_C_API "Build C ABI bindings" ON)
@@ -12,6 +12,7 @@ add_library(breezly_translate STATIC
     src/breezly_translate/core/translation_session.cpp
     src/breezly_translate/language/language_tag.cpp
     src/breezly_translate/language/language_registry.cpp
+    src/breezly_translate/language/language_detector.cpp
     src/breezly_translate/resource/standalone_provider.cpp
     src/breezly_translate/text/utf8.cpp
     src/breezly_translate/text/sentence_segmenter.cpp
@@ -109,6 +110,16 @@ if(BUILD_TESTING)
             cache_with_placeholders_and_stream cache_concurrency language_registry_and_aliases)
         add_test(NAME breezly_translate_cache_reg_${test_name} COMMAND breezly_translate_cache_registry_tests ${test_name})
         set_tests_properties(breezly_translate_cache_reg_${test_name} PROPERTIES TIMEOUT 20)
+    endforeach()
+
+    add_executable(breezly_translate_lang_detect_tests tests/language_detection_tests.cpp)
+    target_link_libraries(breezly_translate_lang_detect_tests PRIVATE BreezlyTranslate::Core)
+    breezly_translate_warnings(breezly_translate_lang_detect_tests)
+    foreach(test_name IN ITEMS detect_scripts detect_latin_languages
+            detect_validation_and_undetermined detect_allowed_languages_filter
+            auto_detect_pipeline_and_custom_detector)
+        add_test(NAME breezly_translate_detect_${test_name} COMMAND breezly_translate_lang_detect_tests ${test_name})
+        set_tests_properties(breezly_translate_detect_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
 
     if(BREEZLY_TRANSLATE_BUILD_C_API)
