@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
-project(BreezlyTranslate VERSION 0.5.0 LANGUAGES CXX)
+project(BreezlyTranslate VERSION 0.6.0 LANGUAGES C CXX)
 
 option(BREEZLY_TRANSLATE_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
+option(BREEZLY_TRANSLATE_BUILD_C_API "Build C ABI bindings" ON)
 
 find_package(Threads REQUIRED)
 
@@ -28,7 +29,7 @@ target_link_libraries(breezly_translate PUBLIC Threads::Threads)
 set_target_properties(breezly_translate PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
 
 function(breezly_translate_warnings target)
-    set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+    set_target_properties(${target} PROPERTIES C_EXTENSIONS OFF CXX_EXTENSIONS OFF)
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /utf-8)
     else()
@@ -45,6 +46,17 @@ if(BREEZLY_TRANSLATE_ENABLE_SANITIZERS)
     else()
         message(FATAL_ERROR "Sanitizer option requires GCC or Clang with GNU-style flags")
     endif()
+endif()
+
+if(BREEZLY_TRANSLATE_BUILD_C_API)
+    add_library(breezly_translate_c STATIC
+        bindings/c/breezly_translate_c.cpp
+    )
+    add_library(BreezlyTranslate::C ALIAS breezly_translate_c)
+    target_include_directories(breezly_translate_c PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bindings/c>")
+    target_link_libraries(breezly_translate_c PUBLIC BreezlyTranslate::Core)
+    set_target_properties(breezly_translate_c PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    breezly_translate_warnings(breezly_translate_c)
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
@@ -98,6 +110,18 @@ if(BUILD_TESTING)
         add_test(NAME breezly_translate_cache_reg_${test_name} COMMAND breezly_translate_cache_registry_tests ${test_name})
         set_tests_properties(breezly_translate_cache_reg_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
+
+    if(BREEZLY_TRANSLATE_BUILD_C_API)
+        add_executable(breezly_translate_c_api_tests tests/c_api_tests.c)
+        target_compile_features(breezly_translate_c_api_tests PRIVATE c_std_11)
+        target_link_libraries(breezly_translate_c_api_tests PRIVATE BreezlyTranslate::C)
+        breezly_translate_warnings(breezly_translate_c_api_tests)
+        foreach(test_name IN ITEMS basic_and_version validation_and_errors
+                glossary_and_placeholders cache_and_session streaming_and_cancellation)
+            add_test(NAME breezly_translate_c_api_${test_name} COMMAND breezly_translate_c_api_tests ${test_name})
+            set_tests_properties(breezly_translate_c_api_${test_name} PROPERTIES TIMEOUT 20)
+        endforeach()
+    endif()
 endif()
 
 # Explicit developer targets: normal builds never modify source files.
@@ -106,6 +130,8 @@ if(PROJECT_IS_TOP_LEVEL)
     file(GLOB_RECURSE BREEZLY_TRANSLATE_FORMAT_FILES CONFIGURE_DEPENDS
         "${PROJECT_SOURCE_DIR}/src/*.hpp" "${PROJECT_SOURCE_DIR}/src/*.h"
         "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.c"
+        "${PROJECT_SOURCE_DIR}/bindings/*.hpp" "${PROJECT_SOURCE_DIR}/bindings/*.h"
+        "${PROJECT_SOURCE_DIR}/bindings/*.cpp" "${PROJECT_SOURCE_DIR}/bindings/*.c"
         "${PROJECT_SOURCE_DIR}/tests/*.hpp" "${PROJECT_SOURCE_DIR}/tests/*.h"
         "${PROJECT_SOURCE_DIR}/tests/*.cpp" "${PROJECT_SOURCE_DIR}/tests/*.c")
     if(CLANG_FORMAT_EXECUTABLE)

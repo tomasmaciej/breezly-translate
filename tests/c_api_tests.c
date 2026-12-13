@@ -1,0 +1,303 @@
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "breezly_translate.h"
+
+#define CHECK(expr)                                                            \
+    do {                                                                       \
+        if (!(expr)) {                                                         \
+            fprintf(stderr, "CHECK failed at line %d: %s\n", __LINE__, #expr); \
+            exit(1);                                                           \
+        }                                                                      \
+    } while (0)
+
+typedef struct mock_ctx {
+    int calls;
+    int destroyed;
+    bool drop_output;
+    bool fail_backend;
+    const char* prefix;
+} mock_ctx_t;
+
+static bool mock_supports(void* user_data, const char* src, const char* dst) {
+    (void)user_data;
+    return (strcmp(src, "en") == 0 && strcmp(dst, "pl") == 0) ||
+           (strcmp(src, "pl") == 0 && strcmp(dst, "en") == 0);
+}
+
+static bt_status_t mock_translate(void* user_data, const char* text, size_t text_len,
+                                  const char* src, const char* dst, char* out_buf, size_t out_cap,
+                                  size_t* out_written) {
+    mock_ctx_t* ctx = (mock_ctx_t*)user_data;
+    (void)src;
+    (void)dst;
+    ctx->calls++;
+    if (ctx->fail_backend) {
+        return BT_ERR_TRANSLATION_FAILED;
+    }
+    if (ctx->drop_output) {
+        const char* dropped = "dropped";
+        size_t len = strlen(dropped);
+        *out_written = len;
+        if (!out_buf || out_cap <= len) {
+            return BT_ERR_INSUFFICIENT_MEMORY;
+        }
+        memcpy(out_buf, dropped, len + 1);
+        return BT_OK;
+    }
+    const char* prefix = ctx->prefix ? ctx->prefix : "";
+    size_t prefix_len = strlen(prefix);
+    size_t total = prefix_len + text_len;
+    *out_written = total;
+    if (!out_buf || out_cap <= total) {
+        return BT_ERR_INSUFFICIENT_MEMORY;
+    }
+    if (prefix_len > 0) {
+        memcpy(out_buf, prefix, prefix_len);
+    }
+    if (text_len > 0) {
+        memcpy(out_buf + prefix_len, text, text_len);
+    }
+    out_buf[total] = '\0';
+    return BT_OK;
+}
+
+static void mock_destroy(void* user_data) {
+    mock_ctx_t* ctx = (mock_ctx_t*)user_data;
+    if (ctx) {
+        ctx->destroyed++;
+    }
+}
+
+static bt_backend_t* make_mock_backend(mock_ctx_t* ctx) {
+    bt_backend_vtable_t vtable;
+    memset(&vtable, 0, sizeof(vtable));
+    vtable.backend_id = "c-mock";
+    vtable.model_version = "2";
+    vtable.supports = mock_supports;
+    vtable.translate = mock_translate;
+    vtable.destroy_user_data = mock_destroy;
+    vtable.user_data = ctx;
+
+    bt_backend_t* backend = NULL;
+    bt_error_t err = {0};
+    CHECK(bt_backend_create(&vtable, &backend, &err) == BT_OK);
+    CHECK(backend != NULL);
+    bt_error_clear(&err);
+    return backend;
+}
+
+static void test_basic_and_version(void) {
+    CHECK(strcmp(bt_version_string(), "0.6.0") == 0);
+
+    mock_ctx_t ctx = {0};
+    ctx.prefix = "PL:";
+    bt_backend_t* backend = make_mock_backend(&ctx);
+
+    bt_translator_t* translator = NULL;
+    bt_error_t err = {0};
+    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
+    /* Backend handle can be destroyed safely while translator still holds shared ownership. */
+    bt_backend_destroy(backend);
+    CHECK(ctx.destroyed == 0);
+
+    bt_translation_result_t res = {0};
+    CHECK(bt_translator_translate(translator, "Hello", 5, "EN", "PL", NULL, &res, &err) == BT_OK);
+    CHECK(strcmp(res.text, "PL:Hello") == 0);
+    CHECK(strcmp(res.source_language, "en") == 0);
+    CHECK(strcmp(res.target_language, "pl") == 0);
+    CHECK(strcmp(res.backend_id, "c-mock") == 0);
+    CHECK(strcmp(res.model_id, "en-pl") == 0);
+    CHECK(strcmp(res.model_version, "2") == 0);
+    CHECK(!res.from_cache);
+    bt_translation_result_free(&res);
+
+    bt_translator_destroy(translator);
+    CHECK(ctx.destroyed == 1);
+    bt_error_clear(&err);
+}
+
+static void test_validation_and_errors(void) {
+    mock_ctx_t ctx = {0};
+    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_translator_t* translator = NULL;
+    bt_error_t err = {0};
+    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
+    bt_backend_destroy(backend);
+
+    bt_translation_result_t res = {0};
+    CHECK(bt_translator_translate(NULL, "Hi", 2, "en", "pl", NULL, &res, &err) ==
+          BT_ERR_INVALID_ARGUMENT);
+    CHECK(err.status == BT_ERR_INVALID_ARGUMENT && err.message != NULL);
+
+    CHECK(bt_translator_translate(translator, "\xC0\xAF", 2, "en", "pl", NULL, &res, &err) ==
+          BT_ERR_INVALID_UTF8);
+    CHECK(bt_translator_translate(translator, "Hi", 2, "en", "ja", NULL, &res, &err) ==
+          BT_ERR_UNSUPPORTED_LANGUAGE_PAIR);
+
+    ctx.fail_backend = true;
+    CHECK(bt_translator_translate(translator, "Hi", 2, "en", "pl", NULL, &res, &err) ==
+          BT_ERR_TRANSLATION_FAILED);
+    CHECK(strcmp(err.backend_id, "c-mock") == 0);
+
+    bt_error_clear(&err);
+    bt_translator_destroy(translator);
+}
+
+static void test_glossary_and_placeholders(void) {
+    mock_ctx_t ctx = {0};
+    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_translator_t* translator = NULL;
+    bt_error_t err = {0};
+    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
+    bt_backend_destroy(backend);
+
+    bt_glossary_t* glossary = NULL;
+    CHECK(bt_glossary_create("EN", "PL", &glossary, &err) == BT_OK);
+    CHECK(bt_glossary_add_rule(glossary, "Mana Potion", "Mikstura Many", true, &err) == BT_OK);
+    CHECK(bt_glossary_size(glossary) == 1);
+
+    bt_translation_options_t opts = bt_translation_options_default();
+    opts.glossary = glossary;
+    opts.placeholder_protection.enabled = true;
+
+    const char* input = "Give Mana Potion to {player_name} at NPC_001.";
+    bt_translation_result_t res = {0};
+    CHECK(bt_translator_translate(translator, input, strlen(input), "en", "pl", &opts, &res,
+                                  &err) == BT_OK);
+    CHECK(strcmp(res.text, "Give Mikstura Many to {player_name} at NPC_001.") == 0);
+    bt_translation_result_free(&res);
+
+    /* Backend corrupts placeholder -> BT_ERR_PLACEHOLDER_CORRUPTED */
+    ctx.drop_output = true;
+    CHECK(bt_translator_translate(translator, input, strlen(input), "en", "pl", &opts, &res,
+                                  &err) == BT_ERR_PLACEHOLDER_CORRUPTED);
+    CHECK(strcmp(err.backend_id, "c-mock") == 0);
+
+    bt_error_clear(&err);
+    bt_glossary_destroy(glossary);
+    bt_translator_destroy(translator);
+}
+
+static void test_cache_and_session(void) {
+    mock_ctx_t ctx = {0};
+    ctx.prefix = "TR:";
+    bt_backend_t* backend = make_mock_backend(&ctx);
+
+    bt_cache_config_t cache_cfg = bt_cache_config_default();
+    cache_cfg.max_entries = 16;
+    bt_cache_t* cache = NULL;
+    bt_error_t err = {0};
+    CHECK(bt_cache_create(&cache_cfg, &cache, &err) == BT_OK);
+
+    bt_translator_t* translator = NULL;
+    CHECK(bt_translator_create(backend, NULL, cache, &translator, &err) == BT_OK);
+    bt_backend_destroy(backend);
+
+    bt_translation_options_t opts = bt_translation_options_default();
+    opts.placeholder_protection.enabled = true;
+
+    bt_session_t* session = NULL;
+    CHECK(bt_session_create(translator, "en", "pl", &opts, &session, &err) == BT_OK);
+
+    bt_translation_result_t r1 = {0};
+    CHECK(bt_session_translate(session, "{alice}", 7, NULL, &r1, &err) == BT_OK);
+    CHECK(strcmp(r1.text, "TR:{alice}") == 0 && !r1.from_cache);
+    bt_translation_result_free(&r1);
+
+    bt_translation_result_t r2 = {0};
+    CHECK(bt_session_translate(session, "{bob}", 5, NULL, &r2, &err) == BT_OK);
+    CHECK(strcmp(r2.text, "TR:{bob}") == 0 && r2.from_cache);
+    bt_translation_result_free(&r2);
+
+    bt_cache_stats_t stats = bt_cache_stats(cache);
+    CHECK(stats.hits == 1 && stats.misses == 1 && stats.entries == 1);
+    CHECK(ctx.calls == 1);
+
+    bt_cache_clear(cache);
+    CHECK(bt_cache_stats(cache).entries == 0);
+
+    bt_error_clear(&err);
+    bt_session_destroy(session);
+    bt_translator_destroy(translator);
+    bt_cache_destroy(cache);
+}
+
+static void test_streaming_and_cancellation(void) {
+    mock_ctx_t ctx = {0};
+    bt_backend_t* backend = make_mock_backend(&ctx);
+    bt_translator_t* translator = NULL;
+    bt_error_t err = {0};
+    CHECK(bt_translator_create(backend, NULL, NULL, &translator, &err) == BT_OK);
+    bt_backend_destroy(backend);
+
+    bt_stream_t* stream = NULL;
+    CHECK(bt_stream_create(translator, "pl", "en", NULL, &stream, &err) == BT_OK);
+    CHECK(bt_stream_state(stream) == BT_STREAM_ACTIVE);
+
+    /* Push valid multi-byte UTF-8 split across chunks */
+    const char* full = "Cześć. Druga";
+    bt_translation_result_list_t list = {0};
+    CHECK(bt_stream_push(stream, full, 5, NULL, &list, &err) == BT_OK);
+    CHECK(list.count == 0);
+    bt_translation_result_list_free(&list);
+
+    CHECK(bt_stream_push(stream, full + 5, strlen(full) - 5, NULL, &list, &err) == BT_OK);
+    CHECK(list.count == 1);
+    CHECK(strcmp(list.items[0].text, "Cześć.") == 0);
+    bt_translation_result_list_free(&list);
+
+    CHECK(bt_stream_finish(stream, NULL, &list, &err) == BT_OK);
+    CHECK(list.count == 1);
+    CHECK(strcmp(list.items[0].text, "Druga") == 0);
+    bt_translation_result_list_free(&list);
+    CHECK(bt_stream_state(stream) == BT_STREAM_FINISHED);
+
+    CHECK(bt_stream_push(stream, "late", 4, NULL, &list, &err) == BT_ERR_INVALID_STREAM_STATE);
+    bt_stream_destroy(stream);
+
+    /* Cancellation via bt_cancel_token_t */
+    bt_cancel_token_t* token = bt_cancel_token_create();
+    CHECK(token != NULL && !bt_cancel_token_is_cancelled(token));
+    bt_cancel_token_cancel(token);
+    CHECK(bt_cancel_token_is_cancelled(token));
+
+    bt_stream_t* cancelled_stream = NULL;
+    CHECK(bt_stream_create(translator, "en", "pl", NULL, &cancelled_stream, &err) == BT_OK);
+    CHECK(bt_stream_push(cancelled_stream, "Hello. ", 7, token, &list, &err) == BT_ERR_CANCELLED);
+    CHECK(bt_stream_state(cancelled_stream) == BT_STREAM_CANCELLED);
+    bt_stream_destroy(cancelled_stream);
+
+    bt_cancel_token_destroy(token);
+    bt_error_clear(&err);
+    bt_translator_destroy(translator);
+}
+
+int main(int argc, char** argv) {
+    if (argc != 2) {
+        return 2;
+    }
+    if (strcmp(argv[1], "basic_and_version") == 0) {
+        test_basic_and_version();
+        return 0;
+    }
+    if (strcmp(argv[1], "validation_and_errors") == 0) {
+        test_validation_and_errors();
+        return 0;
+    }
+    if (strcmp(argv[1], "glossary_and_placeholders") == 0) {
+        test_glossary_and_placeholders();
+        return 0;
+    }
+    if (strcmp(argv[1], "cache_and_session") == 0) {
+        test_cache_and_session();
+        return 0;
+    }
+    if (strcmp(argv[1], "streaming_and_cancellation") == 0) {
+        test_streaming_and_cancellation();
+        return 0;
+    }
+    return 2;
+}
