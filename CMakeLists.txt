@@ -80,8 +80,9 @@ if(BREEZLY_BUILD_BERGAMOT_ENGINE)
     set_target_properties(breezly_bergamot PROPERTIES POSITION_INDEPENDENT_CODE ON)
     breezly_warnings(breezly_bergamot)
     if(BREEZLY_BERGAMOT_SDK_DIR)
-        target_compile_definitions(breezly_bergamot PRIVATE BREEZLY_HAS_BERGAMOT_SDK=1)
-        target_include_directories(breezly_bergamot PRIVATE "${BREEZLY_BERGAMOT_SDK_DIR}/include")
+        message(FATAL_ERROR
+            "BREEZLY_BERGAMOT_SDK_DIR native SDK linking is not implemented yet; "
+            "leave BREEZLY_BERGAMOT_SDK_DIR empty and inject an IBergamotRuntime implementation.")
     endif()
 endif()
 
@@ -129,7 +130,8 @@ if(BUILD_TESTING)
     breezly_warnings(breezly_streaming_tests)
     foreach(test_name IN ITEMS basic_streaming abbreviations_and_decimals cjk_and_paragraphs
             incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter
-            large_unpunctuated_chunk_linear buggy_or_throwing_segmenter)
+            large_unpunctuated_chunk_linear buggy_or_throwing_segmenter
+            quotes_ellipsis_and_cjk_closing)
         add_test(NAME breezly_stream_${test_name} COMMAND breezly_streaming_tests ${test_name})
         set_tests_properties(breezly_stream_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -138,7 +140,8 @@ if(BUILD_TESTING)
     target_link_libraries(breezly_text_tests PRIVATE Breezly::Core)
     breezly_warnings(breezly_text_tests)
     foreach(test_name IN ITEMS glossary_basic_and_restoration glossary_corruption_and_validation
-            placeholder_kinds_and_restoration placeholder_corruption_detection)
+            placeholder_kinds_and_restoration placeholder_corruption_detection
+            glossary_case_whole_word_and_collision placeholder_edge_cases)
         add_test(NAME breezly_text_${test_name} COMMAND breezly_text_tests ${test_name})
         set_tests_properties(breezly_text_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -148,7 +151,8 @@ if(BUILD_TESTING)
     breezly_warnings(breezly_pipeline_tests)
     foreach(test_name IN ITEMS pipeline_placeholder_protection pipeline_glossary
             pipeline_combined_no_token_collision stream_with_options
-            session_lifecycle_and_reload session_concurrency)
+            session_lifecycle_and_reload session_concurrency
+            session_cache_inheritance_and_limits)
         add_test(NAME breezly_pipeline_${test_name} COMMAND breezly_pipeline_tests ${test_name})
         set_tests_properties(breezly_pipeline_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -180,7 +184,8 @@ if(BUILD_TESTING)
         breezly_warnings(breezly_engines_tests)
         foreach(test_name IN ITEMS manifest_parse_and_validation bergamot_lifecycle_and_translation
                 bergamot_errors_and_cancellation mlkit_offline_and_download_policy
-                mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection)
+                mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection
+                mlkit_custom_id_and_manifest_hardening)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()

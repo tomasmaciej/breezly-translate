@@ -16,9 +16,10 @@ struct GlossaryRule {
     std::string source_term;
     std::string target_term;
     bool case_sensitive = true;
+    bool match_whole_word = false;
 };
 
-// Immutable terminology mapping for a specific language pair.
+// Terminology mapping for a specific language pair.
 // Applied before translation via placeholder tokens and restored after translation.
 class Glossary {
    public:
@@ -37,7 +38,8 @@ class Glossary {
 
     [[nodiscard]] Result<std::monostate> add_rule(std::string_view source_term,
                                                   std::string_view target_term,
-                                                  bool case_sensitive = true);
+                                                  bool case_sensitive = true,
+                                                  bool match_whole_word = false);
 
     struct MaskedText {
         std::string text;
@@ -60,8 +62,13 @@ class Glossary {
         const std::unordered_map<std::string, std::string>& replacements) const;
 
    private:
+    struct CompiledRule {
+        GlossaryRule rule;
+        std::string normalized_source;
+    };
+
     LanguagePair languages_{};
-    std::vector<GlossaryRule> rules_;
+    std::vector<CompiledRule> rules_;
 };
 
 }  // namespace breezly

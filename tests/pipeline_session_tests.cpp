@@ -263,6 +263,38 @@ void session_concurrency() {
     CHECK(engine->state->peak == 1);
 }
 
+void session_cache_inheritance_and_limits() {
+    auto engine = std::make_shared<MockEngine>();
+    auto cache = std::make_shared<TranslationCache>();
+    Translator translator(engine, TranslatorConfig{.max_input_bytes = 24, .max_output_bytes = 256},
+                          {}, cache);
+
+    // Session with use_cache = false propagates to created streams
+    TranslationOptions no_cache_opts;
+    no_cache_opts.use_cache = false;
+    auto session = translator.create_session({"en", "pl"}, no_cache_opts).value();
+    auto stream = session.create_stream().value();
+    CHECK(stream.push("Hello. "));
+    CHECK(stream.push("Hello. "));
+    CHECK(stream.finish());
+    CHECK(cache->stats().entries == 0);
+    CHECK(engine->state->calls == 2);
+
+    // Raw input fits 24 bytes ("{a} {b}"), but placeholder expansion exceeds config.max_input_bytes
+    TranslationOptions pp_opts;
+    pp_opts.placeholder_protection = PlaceholderProtectionOptions{};
+    expect_error(translator.translate({"{a} {b}", {"en", "pl"}, pp_opts}),
+                 TranslationErrorCode::input_too_large);
+
+    // Auto-detected Polish text with en->pl glossary hits identity no-op cleanly
+    auto glossary = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
+    CHECK(glossary->add_rule("Sword", "Miecz"));
+    const auto id_res = translator.translate(
+        {"Dzień dobry!", {"auto", "pl"}, TranslationOptions{.glossary = glossary}});
+    CHECK(id_res && id_res.value().text == "Dzień dobry!");
+    CHECK(id_res.value().languages == (LanguagePair{"pl", "pl"}));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -273,6 +305,7 @@ int main(int argc, char** argv) {
         {"stream_with_options", stream_with_options},
         {"session_lifecycle_and_reload", session_lifecycle_and_reload},
         {"session_concurrency", session_concurrency},
+        {"session_cache_inheritance_and_limits", session_cache_inheritance_and_limits},
     };
     if (argc != 2) {
         return 2;

@@ -19,7 +19,11 @@ TranslationStream::TranslationStream(std::shared_ptr<ITranslationEngine> engine,
       translation_options_(std::move(options.translation_options)),
       buffer_(SentenceBufferConfig{options.max_buffer_bytes}, std::move(options.segmenter)),
       cache_(std::move(cache)),
-      registry_(std::move(registry)) {}
+      registry_(std::move(registry)) {
+    if (options.use_cache_override) {
+        translation_options_.use_cache = *options.use_cache_override;
+    }
+}
 
 Result<std::vector<TranslationResult>> TranslationStream::push(std::string_view chunk,
                                                                std::stop_token stop) {

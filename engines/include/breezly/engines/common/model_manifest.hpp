@@ -38,21 +38,15 @@ struct ModelPackageEntry {
     [[nodiscard]] bool supports(const LanguagePair& pair) const;
 };
 
+struct ArtifactValidationOptions {
+    bool require_vocab_files = true;
+};
+
 // Zero-dependency manifest parser and on-disk artifact verifier for local engine model bundles.
-// Manifest format:
-//   [model.<model_id>]
-//   engine = bergamot
-//   version = 1.0
-//   pairs = en->pl, pl->en
-//   model = models/en-pl/model.intgemm.alphas.bin
-//   vocab = models/en-pl/vocab.spm
-//   shortlist = models/en-pl/lex.s2t.bin
-//   config = models/en-pl/config.yml
-//   resident_memory_bytes = 67108864
-//   max_concurrency = 1
-//   max_input_bytes = 8192
 class ModelManifest {
    public:
+    static constexpr std::size_t kMaxManifestBytes = 1024 * 1024;  // 1 MiB
+
     ModelManifest() = default;
     explicit ModelManifest(std::vector<ModelPackageEntry> entries);
 
@@ -79,7 +73,7 @@ class ModelManifest {
     [[nodiscard]] std::vector<LanguagePair> supported_pairs(std::string_view engine_id) const;
 
     [[nodiscard]] static Result<std::monostate> validate_artifacts_exist(
-        const ModelPackageEntry& entry);
+        const ModelPackageEntry& entry, ArtifactValidationOptions options = {});
 
    private:
     std::vector<ModelPackageEntry> entries_;

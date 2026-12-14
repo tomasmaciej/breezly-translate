@@ -268,6 +268,44 @@ void buggy_or_throwing_segmenter() {
     CHECK(s2.state() == StreamState::failed);
 }
 
+void quotes_ellipsis_and_cjk_closing() {
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
+
+    // Quoted sentence before lowercase word must still split ("Hi." is NOT an ellipsis)
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r = s.push("He said \"Hi.\" next sentence. ");
+        CHECK(r && r.value().size() == 2);
+        CHECK(r.value()[0].text == "He said \"Hi.\"");
+        CHECK(r.value()[1].text == "next sentence.");
+        CHECK(s.finish());
+    }
+
+    // Streaming ellipsis invariance across chunk boundary ("Wait... " + "really?")
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r1 = s.push("Wait... ");
+        CHECK(r1 && r1.value().empty());
+        auto r2 = s.push("really? Yes. ");
+        CHECK(r2 && r2.value().size() == 2);
+        CHECK(r2.value()[0].text == "Wait... really?");
+        CHECK(r2.value()[1].text == "Yes.");
+        CHECK(s.finish());
+    }
+
+    // CJK closing punctuation stays attached to sentence
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r = s.push("こんにちは。」次の文");
+        CHECK(r && r.value().size() == 1);
+        CHECK(r.value()[0].text == "こんにちは。」");
+        auto fin = s.finish();
+        CHECK(fin && fin.value().size() == 1);
+        CHECK(fin.value()[0].text == "次の文");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -281,6 +319,7 @@ int main(int argc, char** argv) {
         {"custom_segmenter", custom_segmenter},
         {"large_unpunctuated_chunk_linear", large_unpunctuated_chunk_linear},
         {"buggy_or_throwing_segmenter", buggy_or_throwing_segmenter},
+        {"quotes_ellipsis_and_cjk_closing", quotes_ellipsis_and_cjk_closing},
     };
     if (argc != 2) {
         return 2;

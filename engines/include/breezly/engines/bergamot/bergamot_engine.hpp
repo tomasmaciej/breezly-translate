@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <filesystem>
 #include <memory>
 #include <mutex>
@@ -52,6 +53,8 @@ class BergamotEngine final : public ITranslationEngine {
     BergamotRuntimeConfig runtime_config_;
     std::shared_ptr<IBergamotRuntime> runtime_;
     std::mutex load_mutex_;
+    std::condition_variable_any load_cv_;
+    bool loading_ = false;
 };
 
 }  // namespace breezly::engines

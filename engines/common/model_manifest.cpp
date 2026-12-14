@@ -24,6 +24,16 @@ std::string_view trim(std::string_view sv) noexcept {
     return sv;
 }
 
+std::string_view strip_inline_comment(std::string_view line) noexcept {
+    for (std::size_t i = 0; i < line.size(); ++i) {
+        if ((line[i] == '#' || line[i] == ';') &&
+            (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+            return trim(line.substr(0, i));
+        }
+    }
+    return line;
+}
+
 std::vector<std::string_view> split_csv(std::string_view sv) {
     std::vector<std::string_view> out;
     std::size_t start = 0;
@@ -54,10 +64,36 @@ Result<std::size_t> parse_size(std::string_view sv) {
     return value;
 }
 
-std::filesystem::path resolve_path(const std::filesystem::path& base_dir, std::string_view raw) {
+bool is_within_base_dir(const std::filesystem::path& base_dir,
+                        const std::filesystem::path& candidate) {
+    const std::filesystem::path norm_base = base_dir.lexically_normal();
+    const std::filesystem::path norm_cand = candidate.lexically_normal();
+    auto base_it = norm_base.begin();
+    auto cand_it = norm_cand.begin();
+    for (; base_it != norm_base.end() && cand_it != norm_cand.end(); ++base_it, ++cand_it) {
+        if (*base_it != *cand_it) {
+            return false;
+        }
+    }
+    return base_it == norm_base.end();
+}
+
+Result<std::filesystem::path> resolve_path(const std::filesystem::path& base_dir,
+                                           std::string_view raw) {
     std::filesystem::path p{std::string(raw)};
-    if (!base_dir.empty() && p.is_relative()) {
-        return base_dir / p;
+    if (!base_dir.empty()) {
+        if (p.is_absolute()) {
+            return TranslationError{TranslationErrorCode::invalid_argument,
+                                    "Absolute artifact path is not permitted in relative manifest",
+                                    {}};
+        }
+        std::filesystem::path combined = base_dir / p;
+        if (!is_within_base_dir(base_dir, combined)) {
+            return TranslationError{TranslationErrorCode::invalid_argument,
+                                    "Artifact path escapes manifest base directory",
+                                    {}};
+        }
+        return combined;
     }
     return p;
 }
@@ -93,6 +129,11 @@ Result<std::monostate> validate_entry(const ModelPackageEntry& entry) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "Incomplete model entry in manifest", entry.engine_id};
     }
+    if (entry.max_input_bytes && *entry.max_input_bytes == 0) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Manifest max_input_bytes must be greater than zero",
+                                entry.engine_id};
+    }
     return std::monostate{};
 }
 
@@ -121,6 +162,11 @@ ModelManifest::ModelManifest(std::vector<ModelPackageEntry> entries)
 
 Result<ModelManifest> ModelManifest::parse(std::string_view content,
                                            const std::filesystem::path& base_dir) {
+    if (content.size() > kMaxManifestBytes) {
+        return TranslationError{TranslationErrorCode::input_too_large,
+                                "Model manifest exceeds maximum allowed size",
+                                {}};
+    }
     if (!is_valid_utf8(content)) {
         return TranslationError{
             TranslationErrorCode::invalid_utf8, "Model manifest is not valid UTF-8", {}};
@@ -154,9 +200,9 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
         const std::size_t nl = content.find('\n', pos);
         const std::string_view raw_line =
             nl == std::string_view::npos ? content.substr(pos) : content.substr(pos, nl - pos);
-        const std::string_view line = trim(raw_line);
+        const std::string_view line = strip_inline_comment(trim(raw_line));
 
-        if (!line.empty() && line.front() != '#' && line.front() != ';') {
+        if (!line.empty()) {
             if (line.front() == '[' && line.back() == ']') {
                 auto committed = commit_current();
                 if (!committed) {
@@ -206,18 +252,38 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                         }
                     }
                 } else if (key == "model") {
-                    current->artifacts.model_file = resolve_path(base_dir, val);
+                    auto resolved = resolve_path(base_dir, val);
+                    if (!resolved) {
+                        return std::move(resolved).error();
+                    }
+                    current->artifacts.model_file = std::move(resolved).value();
                 } else if (key == "vocab") {
                     for (std::string_view token : split_csv(val)) {
-                        current->artifacts.vocab_files.push_back(resolve_path(base_dir, token));
+                        auto resolved = resolve_path(base_dir, token);
+                        if (!resolved) {
+                            return std::move(resolved).error();
+                        }
+                        current->artifacts.vocab_files.push_back(std::move(resolved).value());
                     }
                 } else if (key == "shortlist") {
-                    current->artifacts.shortlist_file = resolve_path(base_dir, val);
+                    auto resolved = resolve_path(base_dir, val);
+                    if (!resolved) {
+                        return std::move(resolved).error();
+                    }
+                    current->artifacts.shortlist_file = std::move(resolved).value();
                 } else if (key == "config") {
-                    current->artifacts.config_file = resolve_path(base_dir, val);
+                    auto resolved = resolve_path(base_dir, val);
+                    if (!resolved) {
+                        return std::move(resolved).error();
+                    }
+                    current->artifacts.config_file = std::move(resolved).value();
                 } else if (key == "extra") {
                     for (std::string_view token : split_csv(val)) {
-                        current->artifacts.extra_files.push_back(resolve_path(base_dir, token));
+                        auto resolved = resolve_path(base_dir, token);
+                        if (!resolved) {
+                            return std::move(resolved).error();
+                        }
+                        current->artifacts.extra_files.push_back(std::move(resolved).value());
                     }
                 } else if (key == "resident_memory_bytes") {
                     auto parsed = parse_size(val);
@@ -277,6 +343,12 @@ Result<ModelManifest> ModelManifest::load_from_file(const std::filesystem::path&
         return TranslationError{
             TranslationErrorCode::model_not_found, "Model manifest file does not exist", {}};
     }
+    const auto file_size = std::filesystem::file_size(manifest_path, ec);
+    if (!ec && file_size > kMaxManifestBytes) {
+        return TranslationError{TranslationErrorCode::input_too_large,
+                                "Model manifest file exceeds maximum allowed size",
+                                {}};
+    }
     std::ifstream input(manifest_path, std::ios::binary);
     if (!input) {
         return TranslationError{
@@ -284,6 +356,11 @@ Result<ModelManifest> ModelManifest::load_from_file(const std::filesystem::path&
     }
     std::ostringstream buffer;
     buffer << input.rdbuf();
+    if (input.bad()) {
+        return TranslationError{TranslationErrorCode::model_load_failed,
+                                "I/O error while reading model manifest file",
+                                {}};
+    }
     return parse(buffer.str(), manifest_path.parent_path());
 }
 
@@ -324,7 +401,8 @@ std::vector<LanguagePair> ModelManifest::supported_pairs(std::string_view engine
     return pairs;
 }
 
-Result<std::monostate> ModelManifest::validate_artifacts_exist(const ModelPackageEntry& entry) {
+Result<std::monostate> ModelManifest::validate_artifacts_exist(const ModelPackageEntry& entry,
+                                                               ArtifactValidationOptions options) {
     auto check_file = [&](const std::filesystem::path& p,
                           const char* label) -> Result<std::monostate> {
         if (p.empty()) {
@@ -340,7 +418,7 @@ Result<std::monostate> ModelManifest::validate_artifacts_exist(const ModelPackag
     if (auto res = check_file(entry.artifacts.model_file, "Missing model weights file"); !res) {
         return res;
     }
-    if (entry.artifacts.vocab_files.empty()) {
+    if (options.require_vocab_files && entry.artifacts.vocab_files.empty()) {
         return TranslationError{TranslationErrorCode::model_not_found,
                                 "Model entry declares no vocabulary files", entry.engine_id};
     }

@@ -164,7 +164,9 @@ TranslationOptions convert_options(const bt_translation_options_t* c_opts) {
         return opts;
     }
     if (c_opts->glossary) {
-        opts.glossary = c_opts->glossary->impl;
+        // Snapshot the glossary so subsequent bt_glossary_add_rule() calls cannot race with
+        // active TranslationSession or TranslationStream instances.
+        opts.glossary = std::make_shared<Glossary>(*c_opts->glossary->impl);
     }
     if (c_opts->placeholder_protection.enabled) {
         PlaceholderProtectionOptions pp;

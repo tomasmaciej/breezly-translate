@@ -1,5 +1,6 @@
 #pragma once
 
+#include <condition_variable>
 #include <cstddef>
 #include <memory>
 #include <mutex>
@@ -51,6 +52,8 @@ class MlKitEngine final : public ITranslationEngine {
     std::size_t max_concurrency_;
     std::optional<std::size_t> max_input_bytes_;
     std::mutex load_mutex_;
+    std::condition_variable_any load_cv_;
+    bool loading_ = false;
 };
 
 }  // namespace breezly::engines

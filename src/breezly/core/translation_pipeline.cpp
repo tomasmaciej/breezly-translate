@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <new>
+#include <optional>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -97,8 +98,9 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
             return std::move(target).error();
         }
 
+        const bool source_is_auto = is_auto_language(request.languages.source);
         LanguageTag resolved_source;
-        if (is_auto_language(request.languages.source)) {
+        if (source_is_auto) {
             if (!detector) {
                 return fail(TranslationErrorCode::unsupported_language,
                             "Language detection is not configured");
@@ -114,7 +116,6 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                         det_opts.allowed_languages.push_back(reg_pair.source);
                     }
                 }
-                // Allow target language itself so identity no-op works cleanly.
                 if (std::find(det_opts.allowed_languages.begin(), det_opts.allowed_languages.end(),
                               target.value()) == det_opts.allowed_languages.end()) {
                     det_opts.allowed_languages.push_back(target.value());
@@ -143,14 +144,24 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         }
 
         LanguagePair pair{std::move(resolved_source), std::move(target).value()};
+        if (stop.stop_requested()) {
+            return fail(TranslationErrorCode::cancelled, "Translation cancelled");
+        }
+        // Identity no-op when source was auto-detected and already matches target: skip
+        // pair-bound glossary validation since no translation is needed.
+        if (source_is_auto && pair.source == pair.target) {
+            if (request.text.size() > config.max_output_bytes) {
+                return fail(TranslationErrorCode::translation_failed,
+                            "Output exceeds configured byte limit");
+            }
+            return TranslationResult{request.text, std::move(pair), {}, {}, {}, false};
+        }
+
         auto options_valid = validate_translation_options(pair, request.options);
         if (!options_valid) {
             return std::move(options_valid).error();
         }
-        if (stop.stop_requested()) {
-            return fail(TranslationErrorCode::cancelled, "Translation cancelled");
-        }
-        // Identity and empty requests are explicit no-ops; no engine or model is needed.
+        // Explicit identity and empty requests are no-ops; no engine or model is needed.
         if (pair.source == pair.target || request.text.empty()) {
             if (request.text.size() > config.max_output_bytes) {
                 return fail(TranslationErrorCode::translation_failed,
@@ -176,7 +187,7 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         }
         auto resolved = engine->resolve_model(pair);
         if (!resolved) {
-            return std::move(resolved).error();
+            return with_engine(std::move(resolved).error());
         }
         const auto& model = resolved.value();
         if (model.engine_id != engine_id || model.model_id.empty() || model.version.empty() ||
@@ -192,10 +203,11 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         std::string prepared_text = request.text;
         std::vector<ProtectedSpan> protected_spans;
         std::unordered_map<std::string, std::string> glossary_replacements;
+        std::optional<PlaceholderProtector> protector;
 
         if (request.options.placeholder_protection) {
-            PlaceholderProtector protector(*request.options.placeholder_protection);
-            auto protected_res = protector.protect(prepared_text);
+            protector.emplace(*request.options.placeholder_protection);
+            auto protected_res = protector->protect(prepared_text);
             if (!protected_res) {
                 return std::move(protected_res).error();
             }
@@ -218,6 +230,10 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
             glossary_replacements = std::move(masked.value().replacements);
         }
 
+        if (prepared_text.size() > config.max_input_bytes) {
+            return fail(TranslationErrorCode::input_too_large,
+                        "Prepared input exceeds configured byte limit");
+        }
         if (model.max_input_bytes && prepared_text.size() > *model.max_input_bytes) {
             return fail(TranslationErrorCode::input_too_large,
                         "Prepared input exceeds model byte limit");
@@ -261,7 +277,7 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                 return fail(TranslationErrorCode::cancelled, "Translation cancelled");
             }
             if (!translated) {
-                return std::move(translated).error();
+                return with_engine(std::move(translated).error());
             }
 
             output = std::move(translated.value().text);
@@ -287,8 +303,7 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         }
 
         if (!protected_spans.empty()) {
-            PlaceholderProtector protector(*request.options.placeholder_protection);
-            auto restored = protector.restore(output, protected_spans);
+            auto restored = protector->restore(output, protected_spans);
             if (!restored) {
                 return with_engine(std::move(restored).error());
             }

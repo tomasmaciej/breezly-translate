@@ -444,6 +444,44 @@ void mlkit_c_bridge_overflow_rejection() {
                  TranslationErrorCode::translation_failed);
 }
 
+void mlkit_custom_id_and_manifest_hardening() {
+    // Script preservation in to_mlkit_language_code()
+    CHECK(to_mlkit_language_code("en-US") == "en");
+    CHECK(to_mlkit_language_code("zh-Hant-TW") == "zh-Hant");
+    CHECK(to_mlkit_language_code("zh-Hans") == "zh-Hans");
+
+    // Custom engine_id is preserved on C bridge errors instead of hardcoded "google_mlkit"
+    CMlKitCtx ctx;
+    ctx.downloaded = false;
+    MlKitCBridgeVtable vtable;
+    vtable.supports_language = c_mlkit_supports;
+    vtable.model_status = c_mlkit_status;
+    vtable.translate = c_mlkit_translate;
+    vtable.user_data = &ctx;
+
+    auto bridge = make_c_mlkit_bridge(vtable).value();
+    MlKitEngineConfig cfg;
+    cfg.engine_id = "custom-mlkit";
+    cfg.download_policy = MlKitDownloadPolicy::download_on_demand_wifi_only;
+    auto engine = MlKitEngine::create(std::move(bridge), cfg).value();
+    Translator translator(engine);
+    const auto err_res = translator.translate({"Hi", {"en", "pl"}});
+    CHECK(!err_res);
+    CHECK(err_res.error().code == TranslationErrorCode::engine_unavailable);
+    CHECK(err_res.error().engine_id == "custom-mlkit");
+
+    // Manifest security & validation checks: path traversal and max_input_bytes = 0 rejected
+    expect_error(
+        ModelManifest::parse(
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = ../secret.bin\n",
+            "/tmp/models"),
+        TranslationErrorCode::invalid_argument);
+    expect_error(
+        ModelManifest::parse(
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmax_input_bytes = 0\n"),
+        TranslationErrorCode::invalid_argument);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -454,6 +492,7 @@ int main(int argc, char** argv) {
         {"mlkit_offline_and_download_policy", mlkit_offline_and_download_policy},
         {"mlkit_c_bridge_and_cancellation", mlkit_c_bridge_and_cancellation},
         {"mlkit_c_bridge_overflow_rejection", mlkit_c_bridge_overflow_rejection},
+        {"mlkit_custom_id_and_manifest_hardening", mlkit_custom_id_and_manifest_hardening},
     };
     if (argc != 2) {
         return 2;

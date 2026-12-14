@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
 #include <stop_token>
 #include <string_view>
 #include <vector>
@@ -26,6 +27,8 @@ struct StreamOptions {
     std::size_t max_buffer_bytes = 4096;
     std::shared_ptr<const ISentenceSegmenter> segmenter = {};
     TranslationOptions translation_options = {};
+    // When set on a stream created from TranslationSession, overrides session's use_cache setting.
+    std::optional<bool> use_cache_override = {};
 };
 
 // Synchronous, single-consumer streaming translator.

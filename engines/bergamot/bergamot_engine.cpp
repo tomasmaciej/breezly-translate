@@ -17,8 +17,7 @@ class UnlinkedBergamotRuntime final : public IBergamotRuntime {
                                                                 std::stop_token) override {
         return TranslationError{
             TranslationErrorCode::engine_unavailable,
-            "Mozilla Bergamot native SDK is not linked (configure "
-            "BREEZLY_BERGAMOT_SDK_DIR or inject an IBergamotRuntime)",
+            "Mozilla Bergamot native SDK is not linked (inject an IBergamotRuntime implementation)",
             package.engine_id,
         };
     }
@@ -67,12 +66,7 @@ class BergamotTranslationModel final : public ITranslationModel {
 }  // namespace
 
 std::shared_ptr<IBergamotRuntime> make_native_bergamot_runtime() {
-#if defined(BREEZLY_HAS_BERGAMOT_SDK)
-    // Hook for linking Mozilla's bergamot-translator Service/TranslationModel here.
     return std::make_shared<UnlinkedBergamotRuntime>();
-#else
-    return std::make_shared<UnlinkedBergamotRuntime>();
-#endif
 }
 
 BergamotEngine::BergamotEngine(std::string engine_id, ModelManifest manifest,
@@ -159,21 +153,36 @@ Result<std::unique_ptr<ITranslationModel>> BergamotEngine::load_model(const Mode
                                 "Bergamot model descriptor not found in manifest", engine_id_};
     }
     if (validate_files_on_load_) {
-        auto files_ok = ModelManifest::validate_artifacts_exist(*entry);
+        auto files_ok =
+            ModelManifest::validate_artifacts_exist(*entry, {.require_vocab_files = true});
         if (!files_ok) {
             return std::move(files_ok).error();
         }
     }
-    if (stop.stop_requested()) {
-        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
-                                engine_id_};
-    }
 
-    std::lock_guard lock(load_mutex_);
-    if (stop.stop_requested()) {
-        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
-                                engine_id_};
+    struct LoadGuard {
+        std::mutex& m;
+        std::condition_variable_any& cv;
+        bool& flag;
+        ~LoadGuard() {
+            {
+                std::lock_guard lk(m);
+                flag = false;
+            }
+            cv.notify_one();
+        }
+    };
+
+    {
+        std::unique_lock lock(load_mutex_);
+        if (!load_cv_.wait(lock, stop, [&] { return !loading_; }) || stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                    engine_id_};
+        }
+        loading_ = true;
     }
+    LoadGuard guard{load_mutex_, load_cv_, loading_};
+
     try {
         auto session = runtime_->load_session(*entry, runtime_config_, stop);
         if (!session) {
