@@ -161,6 +161,68 @@ void placeholder_edge_cases() {
     CHECK(restored && restored.value() == input);
 }
 
+void glossary_multibyte_utf8_and_overlapping_prefix() {
+    // Critical ASan regression (BRZ-21 / AUD2-001): multi-byte UTF-8 inputs ending in 2-, 3-,
+    // and 4-byte codepoints with case-insensitive rules must never read past end of buffer.
+    Glossary g({"pl", "en"});
+    CHECK(g.add_rule("mana", "ManaTarget", false));
+    CHECK(g.add_rule("İstanbul", "Istanbul", false));
+    CHECK(g.add_rule("Київ", "Kyiv", false));
+    CHECK(g.add_rule("Європа", "Europe", false));
+    CHECK(g.add_rule("Ґрунт", "Soil", false));
+
+    for (std::string_view sample : {"ł", "Cześć", "日本語", "🌍", "Cześć 日本語 🌍"}) {
+        // Allocate exact-size heap string so ASan catches any 1-byte over-read.
+        std::string heap_input(sample);
+        auto masked = g.apply_before_translation(heap_input);
+        CHECK(masked);
+        auto restored =
+            g.restore_after_translation(masked.value().text, masked.value().replacements);
+        CHECK(restored && restored.value() == sample);
+    }
+
+    // Turkish dotted İ (U+0130) and Ukrainian Cyrillic (Є, І, Ї, Ґ) case-insensitive folding
+    auto m_tr = g.apply_before_translation("istanbul and İSTANBUL");
+    CHECK(m_tr);
+    auto r_tr = g.restore_after_translation(m_tr.value().text, m_tr.value().replacements);
+    CHECK(r_tr && r_tr.value() == "Istanbul and Istanbul");
+
+    auto m_uk = g.apply_before_translation("київ, європа, ґрунт");
+    CHECK(m_uk);
+    auto r_uk = g.restore_after_translation(m_uk.value().text, m_uk.value().replacements);
+    CHECK(r_uk && r_uk.value() == "Kyiv, Europe, Soil");
+
+    // Overlapping prefix regression (BRZ-23): "__BREEZLY_GLOSSARYX" ->
+    // "__BREEZLY_GLOSSARY__BREEZLY_GLOSSARY_0__"
+    Glossary g_overlap({"en", "pl"});
+    CHECK(g_overlap.add_rule("X", "Y", true));
+    auto m_ov = g_overlap.apply_before_translation("__BREEZLY_GLOSSARYX");
+    CHECK(m_ov);
+    auto r_ov = g_overlap.restore_after_translation(m_ov.value().text, m_ov.value().replacements);
+    CHECK(r_ov && r_ov.value() == "__BREEZLY_GLOSSARYY");
+}
+
+void placeholder_boolean_html_and_overlapping_prefix() {
+    PlaceholderProtector protector;
+
+    // Overlapping prefix regression (BRZ-23): "__BREEZLY_PH{user}"
+    const std::string ov_input = "__BREEZLY_PH{user}";
+    auto ov_prot = protector.protect(ov_input);
+    CHECK(ov_prot && ov_prot.value().spans.size() == 1);
+    auto ov_restored = protector.restore(ov_prot.value().text, ov_prot.value().spans);
+    CHECK(ov_restored && ov_restored.value() == ov_input);
+
+    // Boolean HTML attributes (AUD2-010) must be protected while prose "if x <a and y > b" is
+    // skipped
+    const std::string html_input =
+        "<input disabled> <script async> <details open> if x <a and y > b";
+    auto html_prot = protector.protect(html_input);
+    CHECK(html_prot && html_prot.value().spans.size() == 3);
+    CHECK(html_prot.value().text.find("if x <a and y > b") != std::string::npos);
+    auto html_restored = protector.restore(html_prot.value().text, html_prot.value().spans);
+    CHECK(html_restored && html_restored.value() == html_input);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -171,6 +233,10 @@ int main(int argc, char** argv) {
         {"placeholder_corruption_detection", placeholder_corruption_detection},
         {"glossary_case_whole_word_and_collision", glossary_case_whole_word_and_collision},
         {"placeholder_edge_cases", placeholder_edge_cases},
+        {"glossary_multibyte_utf8_and_overlapping_prefix",
+         glossary_multibyte_utf8_and_overlapping_prefix},
+        {"placeholder_boolean_html_and_overlapping_prefix",
+         placeholder_boolean_html_and_overlapping_prefix},
     };
     if (argc != 2) {
         return 2;

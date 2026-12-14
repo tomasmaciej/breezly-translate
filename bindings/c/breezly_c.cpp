@@ -794,6 +794,7 @@ bt_status_t bt_session_create_stream(const bt_session_t* session,
         if (options) {
             cpp_opts.max_buffer_bytes = options->max_buffer_bytes;
             cpp_opts.translation_options = convert_options(&options->translation_options);
+            cpp_opts.use_cache_override = options->translation_options.use_cache;
         }
         auto res = session->impl.create_stream(std::move(cpp_opts));
         if (!res) {

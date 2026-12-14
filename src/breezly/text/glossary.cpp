@@ -11,27 +11,61 @@
 namespace breezly {
 namespace {
 
-std::uint32_t decode_utf8(std::string_view text, std::size_t& idx) noexcept {
-    const auto b0 = static_cast<unsigned char>(text[idx++]);
+std::size_t utf8_codepoint_width(std::string_view text, std::size_t idx) noexcept {
+    if (idx >= text.size()) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(text[idx]);
+    std::size_t width = 1;
     if (b0 < 0x80) {
+        width = 1;
+    } else if ((b0 & 0xE0) == 0xC0) {
+        width = 2;
+    } else if ((b0 & 0xF0) == 0xE0) {
+        width = 3;
+    } else if ((b0 & 0xF8) == 0xF0) {
+        width = 4;
+    } else {
+        return 1;
+    }
+    return (idx + width <= text.size()) ? width : (text.size() - idx);
+}
+
+std::uint32_t decode_utf8(std::string_view text, std::size_t& idx) noexcept {
+    if (idx >= text.size()) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(text[idx]);
+    if (b0 < 0x80) {
+        ++idx;
         return b0;
     }
-    if ((b0 & 0xE0) == 0xC0) {
-        const auto b1 = static_cast<unsigned char>(text[idx++]);
+    if ((b0 & 0xE0) == 0xC0 && idx + 2 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[idx + 1]);
+        idx += 2;
         return ((b0 & 0x1FU) << 6) | (b1 & 0x3FU);
     }
-    if ((b0 & 0xF0) == 0xE0) {
-        const auto b1 = static_cast<unsigned char>(text[idx++]);
-        const auto b2 = static_cast<unsigned char>(text[idx++]);
+    if ((b0 & 0xF0) == 0xE0 && idx + 3 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[idx + 1]);
+        const auto b2 = static_cast<unsigned char>(text[idx + 2]);
+        idx += 3;
         return ((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU);
     }
-    const auto b1 = static_cast<unsigned char>(text[idx++]);
-    const auto b2 = static_cast<unsigned char>(text[idx++]);
-    const auto b3 = static_cast<unsigned char>(text[idx++]);
-    return ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
+    if ((b0 & 0xF8) == 0xF0 && idx + 4 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[idx + 1]);
+        const auto b2 = static_cast<unsigned char>(text[idx + 2]);
+        const auto b3 = static_cast<unsigned char>(text[idx + 3]);
+        idx += 4;
+        return ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
+    }
+    ++idx;
+    return 0xFFFD;
 }
 
 std::uint32_t decode_utf8_prev(std::string_view text, std::size_t end) noexcept {
+    if (end == 0 || end > text.size()) {
+        return 0;
+    }
     std::size_t pos = end - 1;
     while (pos > 0 && (static_cast<unsigned char>(text[pos]) & 0xC0) == 0x80) {
         --pos;
@@ -64,24 +98,30 @@ std::uint32_t fold_codepoint(std::uint32_t cp) noexcept {
     if ((cp >= 0x00C0 && cp <= 0x00D6) || (cp >= 0x00D8 && cp <= 0x00DE)) {
         return cp + 0x20;
     }
+    if (cp == 0x0130) {
+        return 'i';  // Turkish dotted İ -> i
+    }
+    if (cp == 0x0178) {
+        return 0x00FF;  // Ÿ -> ÿ
+    }
     if (cp >= 0x0100 && cp <= 0x017E) {
         if ((cp <= 0x0136 && (cp % 2 == 0)) || (cp >= 0x0139 && cp <= 0x0147 && (cp % 2 == 1)) ||
             (cp >= 0x014A && cp <= 0x0176 && (cp % 2 == 0)) ||
             (cp >= 0x0179 && cp <= 0x017D && (cp % 2 == 1))) {
             return cp + 1;
         }
-        if (cp == 0x0178) {
-            return 0x00FF;  // Ÿ -> ÿ
-        }
     }
     if (cp == 0x1E9E) {
         return 0x00DF;  // ẞ -> ß
     }
+    if (cp >= 0x0400 && cp <= 0x040F) {
+        return cp + 0x50;  // Cyrillic Ѐ-Џ including Ё, Є, І, Ї -> ѐ-џ
+    }
     if (cp >= 0x0410 && cp <= 0x042F) {
         return cp + 0x20;  // Cyrillic А-Я -> а-я
     }
-    if (cp == 0x0401) {
-        return 0x0451;  // Ё -> ё
+    if (cp == 0x0490) {
+        return 0x0491;  // Ukrainian Ґ -> ґ
     }
     return cp;
 }
@@ -107,10 +147,13 @@ bool is_word_codepoint(std::uint32_t cp) noexcept {
     if (cp >= 0x0370 && cp <= 0x04FF) {
         return true;
     }
+    if (cp >= 0x1E00 && cp <= 0x1EFF) {
+        return true;
+    }
     return false;
 }
 
-// Allocation-free case-insensitive prefix match at text[pos..].
+// Allocation-free case-insensitive prefix match at UTF-8 lead byte text[pos..].
 bool match_case_insensitive_at(std::string_view text, std::size_t pos,
                                std::string_view folded_pattern,
                                std::size_t& out_matched_len) noexcept {
@@ -138,6 +181,30 @@ std::string make_glossary_token(std::size_t index) {
 
 Glossary::Glossary(LanguagePair languages) : languages_(std::move(languages)) {}
 
+std::vector<std::string_view> Glossary::target_terms() const {
+    std::vector<std::string_view> terms;
+    terms.reserve(rules_.size());
+    for (const auto& compiled : rules_) {
+        terms.push_back(compiled.rule.target_term);
+    }
+    return terms;
+}
+
+void Glossary::sort_rules() {
+    std::sort(rules_.begin(), rules_.end(), [](const CompiledRule& a, const CompiledRule& b) {
+        if (a.normalized_source.size() != b.normalized_source.size()) {
+            return a.normalized_source.size() > b.normalized_source.size();
+        }
+        if (a.rule.source_term.size() != b.rule.source_term.size()) {
+            return a.rule.source_term.size() > b.rule.source_term.size();
+        }
+        if (a.rule.case_sensitive != b.rule.case_sensitive) {
+            return a.rule.case_sensitive;
+        }
+        return a.rule.source_term < b.rule.source_term;
+    });
+}
+
 Result<std::monostate> Glossary::add_rule(std::string_view source_term,
                                           std::string_view target_term, bool case_sensitive,
                                           bool match_whole_word) {
@@ -160,6 +227,7 @@ Result<std::monostate> Glossary::add_rule(std::string_view source_term,
             existing.rule.source_term = std::string(source_term);
             existing.rule.target_term = std::string(target_term);
             existing.rule.match_whole_word = match_whole_word;
+            sort_rules();
             return std::monostate{};
         }
     }
@@ -174,16 +242,7 @@ Result<std::monostate> Glossary::add_rule(std::string_view source_term,
         std::move(normalized),
     });
 
-    // Keep rules sorted by descending source_term length so longer terms always match first.
-    std::sort(rules_.begin(), rules_.end(), [](const CompiledRule& a, const CompiledRule& b) {
-        if (a.rule.source_term.size() != b.rule.source_term.size()) {
-            return a.rule.source_term.size() > b.rule.source_term.size();
-        }
-        if (a.rule.case_sensitive != b.rule.case_sensitive) {
-            return a.rule.case_sensitive;
-        }
-        return a.rule.source_term < b.rule.source_term;
-    });
+    sort_rules();
     return std::monostate{};
 }
 
@@ -278,8 +337,9 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
             break;
         }
         if (!matched) {
-            out.push_back(text[i]);
-            ++i;
+            const std::size_t step = utf8_codepoint_width(text, i);
+            out.append(text.substr(i, step));
+            i += step;
         }
     }
 
@@ -336,8 +396,8 @@ Result<std::string> Glossary::restore_after_translation(
             }
         }
 
-        result.append(kPrefix);
-        pos = num_start;
+        result.push_back(translated_text[hit]);
+        pos = hit + 1;
     }
 
     if (seen_tokens.size() != replacements.size()) {

@@ -1,6 +1,7 @@
 #include "breezly/cache/translation_cache.hpp"
 
 #include <functional>
+#include <limits>
 #include <utility>
 
 namespace breezly {
@@ -28,8 +29,19 @@ TranslationCache::TranslationCache(TranslationCacheConfig config) : config_(conf
 
 std::size_t TranslationCache::estimate_bytes(const TranslationCacheKey& key,
                                              const std::string& value) noexcept {
-    return key.languages.source.size() + key.languages.target.size() + key.engine_id.size() +
-           key.model_id.size() + key.model_version.size() + key.prepared_text.size() + value.size();
+    constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+    std::size_t total = 0;
+    const auto add_sat = [&](std::size_t n) noexcept {
+        total = (n > kMax - total) ? kMax : (total + n);
+    };
+    add_sat(key.languages.source.size());
+    add_sat(key.languages.target.size());
+    add_sat(key.engine_id.size());
+    add_sat(key.model_id.size());
+    add_sat(key.model_version.size());
+    add_sat(key.prepared_text.size());
+    add_sat(value.size());
+    return total;
 }
 
 std::optional<std::string> TranslationCache::get(const TranslationCacheKey& key) {
@@ -62,10 +74,25 @@ void TranslationCache::put(TranslationCacheKey key, std::string translated_text)
         current_bytes_ -= existing->second->approx_bytes;
         existing->second->value = std::move(translated_text);
         existing->second->approx_bytes = entry_bytes;
-        current_bytes_ += entry_bytes;
         lru_.splice(lru_.begin(), lru_, existing->second);
+        while (lru_.size() > 1 && entry_bytes > config_.max_bytes - current_bytes_) {
+            const auto& back = lru_.back();
+            current_bytes_ -= back.approx_bytes;
+            index_.erase(&back.key);
+            lru_.pop_back();
+            ++evictions_;
+        }
+        current_bytes_ += entry_bytes;
         evict_if_needed();
         return;
+    }
+    while (!lru_.empty() && (lru_.size() >= config_.max_entries ||
+                             entry_bytes > config_.max_bytes - current_bytes_)) {
+        const auto& back = lru_.back();
+        current_bytes_ -= back.approx_bytes;
+        index_.erase(&back.key);
+        lru_.pop_back();
+        ++evictions_;
     }
     lru_.push_front(Entry{std::move(key), std::move(translated_text), entry_bytes});
     try {

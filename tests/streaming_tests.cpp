@@ -335,6 +335,18 @@ void multibyte_forced_split_no_spaces() {
     CHECK(v.pending_bytes() == 0);
 }
 
+void mixed_terminator_not_ellipsis() {
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
+    auto s = translator.create_stream({"en", "pl"}).value();
+    // ".?" is NOT an ellipsis; it should split even before a lowercase word.
+    auto r = s.push("What.? next sentence. ");
+    CHECK(r && r.value().size() == 2);
+    CHECK(r.value()[0].text == "What.?");
+    CHECK(r.value()[1].text == "next sentence.");
+    CHECK(s.finish());
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -350,6 +362,7 @@ int main(int argc, char** argv) {
         {"buggy_or_throwing_segmenter", buggy_or_throwing_segmenter},
         {"quotes_ellipsis_and_cjk_closing", quotes_ellipsis_and_cjk_closing},
         {"multibyte_forced_split_no_spaces", multibyte_forced_split_no_spaces},
+        {"mixed_terminator_not_ellipsis", mixed_terminator_not_ellipsis},
     };
     if (argc != 2) {
         return 2;

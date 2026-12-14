@@ -35,6 +35,7 @@ class Glossary {
     [[nodiscard]] std::size_t size() const noexcept {
         return rules_.size();
     }
+    [[nodiscard]] std::vector<std::string_view> target_terms() const;
 
     [[nodiscard]] Result<std::monostate> add_rule(std::string_view source_term,
                                                   std::string_view target_term,
@@ -66,6 +67,8 @@ class Glossary {
         GlossaryRule rule;
         std::string normalized_source;
     };
+
+    void sort_rules();
 
     LanguagePair languages_{};
     std::vector<CompiledRule> rules_;

@@ -1,15 +1,19 @@
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -506,13 +510,134 @@ void mlkit_statuses_and_manifest_dups() {
     auto bridge = make_c_mlkit_bridge(vtable).value();
     auto engine = MlKitEngine::create(std::move(bridge)).value();
     Translator translator(engine);
-    // downloading + require_downloaded -> model_not_found
-    expect_error(translator.translate({"Hi", {"en", "pl"}}), TranslationErrorCode::model_not_found);
+    // downloading + require_downloaded -> resource_busy
+    expect_error(translator.translate({"Hi", {"en", "pl"}}), TranslationErrorCode::resource_busy);
 
     // unavailable -> unsupported_language_pair
     status_code = 3;
     expect_error(translator.translate({"Hi", {"en", "pl"}}),
                  TranslationErrorCode::unsupported_language_pair);
+}
+
+void manifest_trailing_slash_dot_and_cwd() {
+    const std::string valid_manifest =
+        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = en-pl/model.bin\nvocab "
+        "= en-pl/vocab.spm\n";
+    const std::string escape_manifest =
+        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = ../escape.bin\nvocab = "
+        "en-pl/vocab.spm\n";
+    const std::string abs_manifest =
+        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = /etc/passwd\nvocab = "
+        "en-pl/vocab.spm\n";
+
+    // Trailing slash base_dir must accept valid relative paths and reject traversal
+    CHECK(ModelManifest::parse(valid_manifest, "/tmp/models/"));
+    expect_error(ModelManifest::parse(escape_manifest, "/tmp/models/"),
+                 TranslationErrorCode::invalid_argument);
+
+    // "." base_dir must accept valid relative paths and reject traversal
+    CHECK(ModelManifest::parse(valid_manifest, "."));
+    expect_error(ModelManifest::parse(escape_manifest, "."),
+                 TranslationErrorCode::invalid_argument);
+
+    // Bare filename in load_from_file("manifest.ini") must enforce containment relative to CWD
+    TempDir tmp("cwd_manifest");
+    tmp.write_file("valid.ini", valid_manifest);
+    tmp.write_file("escape.ini", escape_manifest);
+    tmp.write_file("abs.ini", abs_manifest);
+
+    struct CwdGuard {
+        std::filesystem::path prev;
+        explicit CwdGuard(const std::filesystem::path& next)
+            : prev(std::filesystem::current_path()) {
+            std::filesystem::current_path(next);
+        }
+        ~CwdGuard() {
+            std::error_code ec;
+            std::filesystem::current_path(prev, ec);
+        }
+    };
+    {
+        CwdGuard guard(tmp.path);
+        CHECK(ModelManifest::load_from_file("valid.ini"));
+        expect_error(ModelManifest::load_from_file("escape.ini"),
+                     TranslationErrorCode::invalid_argument);
+        expect_error(ModelManifest::load_from_file("abs.ini"),
+                     TranslationErrorCode::invalid_argument);
+    }
+}
+
+void concurrent_load_cancellation_no_deadlock() {
+    // Regression for BRZ-22 / AUD2-002: when Thread A finishes loading and Thread B is cancelled
+    // simultaneously, Thread C waiting on load_cv_ must wake up and succeed without deadlocking.
+    class BlockingRuntime final : public IBergamotRuntime {
+       public:
+        std::mutex m;
+        std::condition_variable cv;
+        bool in_first_load = false;
+        bool release_first_load = false;
+        std::atomic<int> load_count{0};
+
+        bool is_available() const noexcept override {
+            return true;
+        }
+
+        Result<std::unique_ptr<IBergamotModelSession>> load_session(const ModelPackageEntry& pkg,
+                                                                    const BergamotRuntimeConfig&,
+                                                                    std::stop_token stop) override {
+            const int n = load_count.fetch_add(1);
+            if (n == 0) {
+                std::unique_lock lk(m);
+                in_first_load = true;
+                cv.notify_all();
+                cv.wait(lk, [&] { return release_first_load; });
+            }
+            if (stop.stop_requested()) {
+                return TranslationError{TranslationErrorCode::cancelled, "Cancelled", "bergamot"};
+            }
+            return std::unique_ptr<IBergamotModelSession>(
+                std::make_unique<FakeBergamotSession>(pkg.model_id, dummy_calls_, false));
+        }
+
+       private:
+        std::atomic<int> dummy_calls_{0};
+    };
+
+    const std::string manifest_str =
+        "[model.en-pl]\nengine = bergamot\nversion = 1\npairs = en->pl\n";
+    auto manifest = ModelManifest::parse(manifest_str).value();
+    auto runtime = std::make_shared<BlockingRuntime>();
+
+    BergamotEngineConfig cfg;
+    cfg.manifest = std::move(manifest);
+    cfg.validate_files_on_load = false;
+    auto engine = BergamotEngine::create(cfg, runtime).value();
+    const auto desc = engine->resolve_model({"en", "pl"}).value();
+
+    auto t_a = std::async(std::launch::async, [&] { return engine->load_model(desc); });
+    {
+        std::unique_lock lk(runtime->m);
+        runtime->cv.wait(lk, [&] { return runtime->in_first_load; });
+    }
+
+    std::stop_source cancel_b;
+    auto t_b = std::async(std::launch::async,
+                          [&] { return engine->load_model(desc, cancel_b.get_token()); });
+    auto t_c = std::async(std::launch::async, [&] { return engine->load_model(desc); });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    // Cancel B and release A at the same time to stress lost-wakeup races.
+    cancel_b.request_stop();
+    {
+        std::lock_guard lk(runtime->m);
+        runtime->release_first_load = true;
+    }
+    runtime->cv.notify_all();
+
+    CHECK(t_a.get());
+    auto res_b = t_b.get();
+    (void)res_b;  // May be cancelled or ok depending on scheduling
+    CHECK(t_c.get());
 }
 
 }  // namespace
@@ -527,6 +652,8 @@ int main(int argc, char** argv) {
         {"mlkit_c_bridge_overflow_rejection", mlkit_c_bridge_overflow_rejection},
         {"mlkit_custom_id_and_manifest_hardening", mlkit_custom_id_and_manifest_hardening},
         {"mlkit_statuses_and_manifest_dups", mlkit_statuses_and_manifest_dups},
+        {"manifest_trailing_slash_dot_and_cwd", manifest_trailing_slash_dot_and_cwd},
+        {"concurrent_load_cancellation_no_deadlock", concurrent_load_cancellation_no_deadlock},
     };
     if (argc != 2) {
         return 2;

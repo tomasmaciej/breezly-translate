@@ -145,7 +145,8 @@ if(BUILD_TESTING)
     foreach(test_name IN ITEMS basic_streaming abbreviations_and_decimals cjk_and_paragraphs
             incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter
             large_unpunctuated_chunk_linear buggy_or_throwing_segmenter
-            quotes_ellipsis_and_cjk_closing multibyte_forced_split_no_spaces)
+            quotes_ellipsis_and_cjk_closing multibyte_forced_split_no_spaces
+            mixed_terminator_not_ellipsis)
         add_test(NAME breezly_stream_${test_name} COMMAND breezly_streaming_tests ${test_name})
         set_tests_properties(breezly_stream_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -155,7 +156,9 @@ if(BUILD_TESTING)
     breezly_warnings(breezly_text_tests)
     foreach(test_name IN ITEMS glossary_basic_and_restoration glossary_corruption_and_validation
             placeholder_kinds_and_restoration placeholder_corruption_detection
-            glossary_case_whole_word_and_collision placeholder_edge_cases)
+            glossary_case_whole_word_and_collision placeholder_edge_cases
+            glossary_multibyte_utf8_and_overlapping_prefix
+            placeholder_boolean_html_and_overlapping_prefix)
         add_test(NAME breezly_text_${test_name} COMMAND breezly_text_tests ${test_name})
         set_tests_properties(breezly_text_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -166,7 +169,7 @@ if(BUILD_TESTING)
     foreach(test_name IN ITEMS pipeline_placeholder_protection pipeline_glossary
             pipeline_combined_no_token_collision stream_with_options
             session_lifecycle_and_reload session_concurrency
-            session_cache_inheritance_and_limits)
+            session_cache_inheritance_and_limits cross_stage_placeholder_glossary_collision)
         add_test(NAME breezly_pipeline_${test_name} COMMAND breezly_pipeline_tests ${test_name})
         set_tests_properties(breezly_pipeline_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -187,7 +190,7 @@ if(BUILD_TESTING)
     foreach(test_name IN ITEMS detect_scripts detect_latin_languages
             detect_validation_and_undetermined detect_allowed_languages_filter
             auto_detect_pipeline_and_custom_detector detect_allowed_regional_and_unknown
-            detect_mixed_han_and_kana)
+            detect_mixed_han_and_kana detect_german_uppercase_sharp_s)
         add_test(NAME breezly_detect_${test_name} COMMAND breezly_lang_detect_tests ${test_name})
         set_tests_properties(breezly_detect_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -199,7 +202,8 @@ if(BUILD_TESTING)
         foreach(test_name IN ITEMS manifest_parse_and_validation bergamot_lifecycle_and_translation
                 bergamot_errors_and_cancellation mlkit_offline_and_download_policy
                 mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection
-                mlkit_custom_id_and_manifest_hardening mlkit_statuses_and_manifest_dups)
+                mlkit_custom_id_and_manifest_hardening mlkit_statuses_and_manifest_dups
+                manifest_trailing_slash_dot_and_cwd concurrent_load_cancellation_no_deadlock)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()
@@ -212,7 +216,8 @@ if(BUILD_TESTING)
         breezly_warnings(breezly_c_api_tests)
         foreach(test_name IN ITEMS basic_and_version validation_and_errors
                 glossary_and_placeholders cache_and_session streaming_and_cancellation
-                uninit_error_and_overflow coverage_defaults_and_edge_cases)
+                uninit_error_and_overflow coverage_defaults_and_edge_cases
+                session_stream_cache_override)
             add_test(NAME breezly_c_api_${test_name} COMMAND breezly_c_api_tests ${test_name})
             set_tests_properties(breezly_c_api_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()

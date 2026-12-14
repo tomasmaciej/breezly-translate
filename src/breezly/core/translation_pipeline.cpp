@@ -207,7 +207,11 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
 
         if (request.options.placeholder_protection) {
             protector.emplace(*request.options.placeholder_protection);
-            auto protected_res = protector->protect(prepared_text);
+            std::vector<std::string_view> avoid_substrings;
+            if (request.options.glossary && !request.options.glossary->empty()) {
+                avoid_substrings = request.options.glossary->target_terms();
+            }
+            auto protected_res = protector->protect(prepared_text, avoid_substrings);
             if (!protected_res) {
                 return std::move(protected_res).error();
             }

@@ -128,7 +128,13 @@ std::vector<std::size_t> DefaultSentenceSegmenter::find_boundaries(std::string_v
                     i = end;
                     continue;
                 }
-                const bool is_ellipsis = (ch == '.' && terminator_len >= 2);
+                bool all_dots = (ch == '.' && terminator_len >= 2);
+                for (std::size_t k = i + 1; all_dots && k < terminator_end; ++k) {
+                    if (text[k] != '.') {
+                        all_dots = false;
+                    }
+                }
+                const bool is_ellipsis = all_dots;
                 if (is_ellipsis) {
                     std::size_t next_non_space = end;
                     while (next_non_space < text.size() && is_ascii_space(text[next_non_space])) {

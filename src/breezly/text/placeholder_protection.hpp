@@ -44,6 +44,11 @@ class PlaceholderProtector {
 
     [[nodiscard]] Result<ProtectedText> protect(std::string_view text) const;
 
+    // Same as protect(text), while ensuring generated tokens never appear inside any string
+    // in avoid_substrings (e.g. glossary target terms restored prior to placeholder restoration).
+    [[nodiscard]] Result<ProtectedText> protect(
+        std::string_view text, const std::vector<std::string_view>& avoid_substrings) const;
+
     // Restores protected spans in translated output.
     // Fails with placeholder_corrupted if any token is missing or duplicated.
     [[nodiscard]] Result<std::string> restore(std::string_view translated_text,

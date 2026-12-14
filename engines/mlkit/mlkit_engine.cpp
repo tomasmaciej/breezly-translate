@@ -298,6 +298,11 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
                                 "ML Kit does not support language pair", engine_id_};
     }
     const LanguagePair mlkit_pair = to_mlkit_pair(requested_pair);
+    const std::string expected_model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
+    if (model.model_id != expected_model_id) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "ML Kit model_id does not match language pair", engine_id_};
+    }
 
     struct LoadGuard {
         std::mutex& m;
@@ -308,7 +313,7 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
                 std::lock_guard lk(m);
                 flag = false;
             }
-            cv.notify_one();
+            cv.notify_all();
         }
     };
 
@@ -337,6 +342,11 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
         }
         if (status.value() != MlKitModelStatus::downloaded) {
             if (download_policy_ == MlKitDownloadPolicy::require_downloaded) {
+                if (status.value() == MlKitModelStatus::downloading) {
+                    return TranslationError{TranslationErrorCode::resource_busy,
+                                            "ML Kit model download is currently in progress",
+                                            engine_id_};
+                }
                 return TranslationError{TranslationErrorCode::model_not_found,
                                         "ML Kit model is not downloaded on device", engine_id_};
             }

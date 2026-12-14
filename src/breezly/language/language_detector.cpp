@@ -64,6 +64,9 @@ bool is_latin_letter(std::uint32_t cp) noexcept {
     if (cp >= 0x0100 && cp <= 0x024F) {
         return true;
     }
+    if (cp >= 0x1E00 && cp <= 0x1EFF) {
+        return true;
+    }
     return false;
 }
 
@@ -235,7 +238,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     std::size_t kana_count = 0;
     std::size_t han_count = 0;
 
-    std::unordered_map<std::string, double> scores;
+    std::unordered_map<std::string_view, double> scores;
     std::vector<std::string> latin_words;
     std::string current_word;
 
@@ -441,13 +444,13 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         for (const auto& word : latin_words) {
             for (const auto& lex : lexicons) {
                 if (lex.strong_words.contains(word)) {
-                    scores[std::string(lex.lang)] += 4.5;
+                    scores[lex.lang] += 4.5;
                 } else if (lex.common_words.contains(word)) {
-                    scores[std::string(lex.lang)] += 2.5;
+                    scores[lex.lang] += 2.5;
                 }
                 for (std::string_view ng : lex.ngrams) {
                     if (word.find(ng) != std::string::npos) {
-                        scores[std::string(lex.lang)] += 0.9;
+                        scores[lex.lang] += 0.9;
                     }
                 }
             }
@@ -480,7 +483,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             if (exact_it != scores.end()) {
                 score = exact_it->second;
             } else {
-                const std::string base(base_language_subtag(allowed));
+                const std::string_view base = base_language_subtag(allowed);
                 const auto base_it = scores.find(base);
                 if (base_it != scores.end()) {
                     score = base_it->second;
@@ -494,7 +497,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         ranked.reserve(scores.size());
         for (const auto& [lang, score] : scores) {
             if (score > 0.0) {
-                ranked.emplace_back(lang, score);
+                ranked.emplace_back(std::string(lang), score);
             }
         }
     }

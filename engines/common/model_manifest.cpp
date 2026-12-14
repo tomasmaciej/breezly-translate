@@ -64,18 +64,24 @@ Result<std::size_t> parse_size(std::string_view sv) {
     return value;
 }
 
+std::filesystem::path strip_trailing_empty(std::filesystem::path p) {
+    p = p.lexically_normal();
+    while (p.has_relative_path() && p.filename().empty()) {
+        p = p.parent_path();
+    }
+    return p;
+}
+
 bool is_within_base_dir(const std::filesystem::path& base_dir,
                         const std::filesystem::path& candidate) {
-    const std::filesystem::path norm_base = base_dir.lexically_normal();
-    const std::filesystem::path norm_cand = candidate.lexically_normal();
-    auto base_it = norm_base.begin();
-    auto cand_it = norm_cand.begin();
-    for (; base_it != norm_base.end() && cand_it != norm_cand.end(); ++base_it, ++cand_it) {
-        if (*base_it != *cand_it) {
-            return false;
-        }
+    const std::filesystem::path norm_base = strip_trailing_empty(base_dir);
+    const std::filesystem::path norm_cand = strip_trailing_empty(candidate);
+    const std::filesystem::path rel = norm_cand.lexically_relative(norm_base);
+    if (rel.empty()) {
+        return false;
     }
-    return base_it == norm_base.end();
+    const auto first = *rel.begin();
+    return first != "..";
 }
 
 Result<std::filesystem::path> resolve_path(const std::filesystem::path& base_dir,
@@ -344,7 +350,12 @@ Result<ModelManifest> ModelManifest::load_from_file(const std::filesystem::path&
             TranslationErrorCode::model_not_found, "Model manifest file does not exist", {}};
     }
     const auto file_size = std::filesystem::file_size(manifest_path, ec);
-    if (!ec && file_size > kMaxManifestBytes) {
+    if (ec) {
+        return TranslationError{TranslationErrorCode::model_load_failed,
+                                "Unable to inspect model manifest file size",
+                                {}};
+    }
+    if (file_size > kMaxManifestBytes) {
         return TranslationError{TranslationErrorCode::input_too_large,
                                 "Model manifest file exceeds maximum allowed size",
                                 {}};
@@ -354,14 +365,26 @@ Result<ModelManifest> ModelManifest::load_from_file(const std::filesystem::path&
         return TranslationError{
             TranslationErrorCode::model_load_failed, "Unable to open model manifest file", {}};
     }
-    std::ostringstream buffer;
-    buffer << input.rdbuf();
+    std::string content;
+    content.reserve(static_cast<std::size_t>(file_size));
+    char chunk[4096];
+    while (input.read(chunk, sizeof(chunk)) || input.gcount() > 0) {
+        const auto got = static_cast<std::size_t>(input.gcount());
+        if (content.size() + got > kMaxManifestBytes) {
+            return TranslationError{TranslationErrorCode::input_too_large,
+                                    "Model manifest file exceeds maximum allowed size",
+                                    {}};
+        }
+        content.append(chunk, got);
+    }
     if (input.bad()) {
         return TranslationError{TranslationErrorCode::model_load_failed,
                                 "I/O error while reading model manifest file",
                                 {}};
     }
-    return parse(buffer.str(), manifest_path.parent_path());
+    const std::filesystem::path base_dir =
+        manifest_path.has_parent_path() ? manifest_path.parent_path() : std::filesystem::path(".");
+    return parse(content, base_dir);
 }
 
 const ModelPackageEntry* ModelManifest::find_for_pair(std::string_view engine_id,

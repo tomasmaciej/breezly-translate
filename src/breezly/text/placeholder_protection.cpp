@@ -1,6 +1,7 @@
 #include "breezly/text/placeholder_protection.hpp"
 
 #include <algorithm>
+#include <array>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -27,7 +28,38 @@ bool is_ascii_space(char c) noexcept {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-// Matches structured game/system identifiers like NPC_001, ITEM_12, quest_id_01.
+char to_ascii_lower(char c) noexcept {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+bool is_known_html_boolean_attr(std::string_view attr) noexcept {
+    static constexpr std::array<std::string_view, 24> kBooleanAttrs = {
+        "async",       "autofocus", "autoplay", "checked",  "controls",   "defer",
+        "disabled",    "download",  "hidden",   "inert",    "ismap",      "itemscope",
+        "loop",        "multiple",  "muted",    "nomodule", "novalidate", "open",
+        "playsinline", "readonly",  "required", "reversed", "scoped",     "selected",
+    };
+    if (attr.empty() || attr.size() > 16) {
+        return false;
+    }
+    for (std::string_view known : kBooleanAttrs) {
+        if (known.size() != attr.size()) {
+            continue;
+        }
+        bool equal = true;
+        for (std::size_t i = 0; i < attr.size(); ++i) {
+            if (to_ascii_lower(attr[i]) != known[i]) {
+                equal = false;
+                break;
+            }
+        }
+        if (equal) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool matches_identifier(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
     if (pos > 0 && is_ident_char(text[pos - 1])) {
         return false;
@@ -53,7 +85,6 @@ bool matches_identifier(std::string_view text, std::size_t pos, std::size_t& out
     return false;
 }
 
-// Matches {var_name} or {var:fmt} without nested braces or whitespace.
 bool matches_braced_variable(std::string_view text, std::size_t pos,
                              std::size_t& out_len) noexcept {
     if (text[pos] != '{') {
@@ -77,7 +108,6 @@ bool matches_braced_variable(std::string_view text, std::size_t pos,
     return false;
 }
 
-// Matches http:// or https:// URLs with balanced parentheses handling (e.g. Wikipedia links).
 bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
     constexpr std::string_view kHttp = "http://";
     constexpr std::string_view kHttps = "https://";
@@ -122,8 +152,6 @@ bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) n
     return out_len > prefix_len;
 }
 
-// Matches single HTML/XML tags like <br>, <br/>, <span data-x="1>2">, </span>,
-// while rejecting prose comparisons like "if x <a and y > b".
 bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
     if (text[pos] != '<') {
         return false;
@@ -157,7 +185,6 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
         return false;
     }
 
-    // Tag with no attributes: <tag>, <tag/>, <tag />
     if (text[end] == '>') {
         out_len = end + 1 - pos;
         return true;
@@ -170,10 +197,8 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
         return false;
     }
 
-    // Parse attribute list strictly: requires valid attr[=value] syntax and at least one '='
-    // (or empty attribute list followed by '/>') so prose like "if x <a and y > b" is rejected.
-    bool has_key_value_attr = false;
     bool saw_any_attr = false;
+    bool all_attrs_valid = true;
     while (end < text.size()) {
         while (end < text.size() && is_ascii_space(text[end])) {
             ++end;
@@ -182,36 +207,35 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
             return false;
         }
         if (text[end] == '>') {
-            if (!saw_any_attr || has_key_value_attr) {
+            if (!saw_any_attr || all_attrs_valid) {
                 out_len = end + 1 - pos;
                 return true;
             }
             return false;
         }
         if (text[end] == '/' && end + 1 < text.size() && text[end + 1] == '>') {
-            if (!saw_any_attr || has_key_value_attr) {
+            if (!saw_any_attr || all_attrs_valid) {
                 out_len = end + 2 - pos;
                 return true;
             }
             return false;
         }
-        // Attribute name
         if (!is_ascii_alpha(text[end]) && text[end] != '_') {
             return false;
         }
         saw_any_attr = true;
+        const std::size_t attr_start = end;
         while (end < text.size() &&
                (is_ascii_alpha(text[end]) || is_ascii_digit(text[end]) || text[end] == '-' ||
                 text[end] == '_' || text[end] == ':' || text[end] == '.')) {
             ++end;
         }
-        // Optional whitespace around '='
+        const std::string_view attr_name = text.substr(attr_start, end - attr_start);
         std::size_t ws = end;
         while (ws < text.size() && is_ascii_space(text[ws])) {
             ++ws;
         }
         if (ws < text.size() && text[ws] == '=') {
-            has_key_value_attr = true;
             end = ws + 1;
             while (end < text.size() && is_ascii_space(text[end])) {
                 ++end;
@@ -238,12 +262,13 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
                     return false;
                 }
             }
+        } else if (!is_known_html_boolean_attr(attr_name)) {
+            all_attrs_valid = false;
         }
     }
     return false;
 }
 
-// Matches non-empty single-line inline code spans like `symbol_name`, skipping `` and ``` fences.
 bool matches_inline_code(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
     if (text[pos] != '`') {
         return false;
@@ -289,6 +314,11 @@ PlaceholderProtector::PlaceholderProtector(PlaceholderProtectionOptions options)
 }
 
 Result<ProtectedText> PlaceholderProtector::protect(std::string_view text) const {
+    return protect(text, {});
+}
+
+Result<ProtectedText> PlaceholderProtector::protect(
+    std::string_view text, const std::vector<std::string_view>& avoid_substrings) const {
     if (!is_valid_utf8(text)) {
         return TranslationError{
             TranslationErrorCode::invalid_utf8, "Input text is not valid UTF-8", {}};
@@ -315,6 +345,11 @@ Result<ProtectedText> PlaceholderProtector::protect(std::string_view text) const
                 return true;
             }
         }
+        for (std::string_view avoid : avoid_substrings) {
+            if (avoid.find(token) != std::string_view::npos) {
+                return true;
+            }
+        }
         return false;
     };
 
@@ -336,7 +371,6 @@ Result<ProtectedText> PlaceholderProtector::protect(std::string_view text) const
     while (i < text.size()) {
         bool matched = false;
 
-        // Custom literals take highest priority (sorted longest-first)
         for (const auto& lit : options_.custom_literals) {
             if (i + lit.size() <= text.size() && text.substr(i, lit.size()) == lit) {
                 emit_span(lit, PlaceholderKind::identifier);
@@ -438,8 +472,8 @@ Result<std::string> PlaceholderProtector::restore(std::string_view translated_te
             }
         }
 
-        result.append(kPrefix);
-        pos = num_start;
+        result.push_back(translated_text[hit]);
+        pos = hit + 1;
     }
 
     if (seen_tokens.size() != spans.size()) {

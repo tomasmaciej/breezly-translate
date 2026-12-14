@@ -380,6 +380,51 @@ static void test_coverage_defaults_and_edge_cases(void) {
     bt_translator_destroy(translator);
 }
 
+static void test_session_stream_cache_override(void) {
+    mock_ctx_t ctx = {0};
+    ctx.prefix = "TR:";
+    bt_engine_t* engine = make_mock_engine(&ctx);
+
+    bt_cache_t* cache = NULL;
+    bt_error_t err = BT_ERROR_INIT;
+    CHECK(bt_cache_create(NULL, &cache, &err) == BT_OK);
+
+    bt_translator_t* translator = NULL;
+    CHECK(bt_translator_create(engine, NULL, cache, &translator, &err) == BT_OK);
+    bt_engine_destroy(engine);
+
+    /* Session has use_cache = true */
+    bt_translation_options_t sess_opts = bt_translation_options_default();
+    sess_opts.use_cache = true;
+    bt_session_t* session = NULL;
+    CHECK(bt_session_create(translator, "en", "pl", &sess_opts, &session, &err) == BT_OK);
+
+    /* Prime cache via session */
+    bt_translation_result_t r1 = {0};
+    CHECK(bt_session_translate(session, "Hello.", 6, NULL, &r1, &err) == BT_OK);
+    CHECK(!r1.from_cache && ctx.calls == 1);
+    bt_translation_result_free(&r1);
+
+    /* Create session stream with explicit use_cache = false override */
+    bt_stream_options_t sopts = bt_stream_options_default();
+    sopts.translation_options.use_cache = false;
+    bt_stream_t* stream = NULL;
+    CHECK(bt_session_create_stream(session, &sopts, &stream, &err) == BT_OK);
+
+    bt_translation_result_list_t list = {0};
+    CHECK(bt_stream_push(stream, "Hello. ", 7, NULL, &list, &err) == BT_OK);
+    CHECK(list.count == 1 && !list.items[0].from_cache);
+    CHECK(ctx.calls == 2);
+    bt_translation_result_list_free(&list);
+    CHECK(bt_stream_finish(stream, NULL, &list, &err) == BT_OK);
+    bt_translation_result_list_free(&list);
+
+    bt_stream_destroy(stream);
+    bt_session_destroy(session);
+    bt_translator_destroy(translator);
+    bt_cache_destroy(cache);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         return 2;
@@ -410,6 +455,10 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "coverage_defaults_and_edge_cases") == 0) {
         test_coverage_defaults_and_edge_cases();
+        return 0;
+    }
+    if (strcmp(argv[1], "session_stream_cache_override") == 0) {
+        test_session_stream_cache_override();
         return 0;
     }
     return 2;

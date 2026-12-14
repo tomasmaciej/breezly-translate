@@ -1,6 +1,7 @@
 #include "breezly/streaming/sentence_buffer.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <new>
 #include <utility>
 
@@ -67,6 +68,11 @@ Result<std::vector<std::string>> SentenceBuffer::push(std::string_view chunk) {
 
             // Reserve before mutating utf8_ so append() cannot throw and desynchronize
             // pending_bytes_.
+            if (slice.size() > std::numeric_limits<std::size_t>::max() - buffer_.size()) {
+                clear();
+                return TranslationError{
+                    TranslationErrorCode::input_too_large, "Stream buffer size overflow", {}};
+            }
             buffer_.reserve(buffer_.size() + slice.size());
             if (!utf8_.push(slice)) {
                 clear();

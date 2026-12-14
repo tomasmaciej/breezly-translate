@@ -174,6 +174,12 @@ void detect_mixed_han_and_kana() {
     CHECK(res.value().language == "zh");
 }
 
+void detect_german_uppercase_sharp_s() {
+    HeuristicLanguageDetector detector;
+    const auto res = detector.detect("GROẞE STRAẞE");
+    CHECK(res && res.value().language == "de" && res.value().is_reliable);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -185,6 +191,7 @@ int main(int argc, char** argv) {
         {"auto_detect_pipeline_and_custom_detector", auto_detect_pipeline_and_custom_detector},
         {"detect_allowed_regional_and_unknown", detect_allowed_regional_and_unknown},
         {"detect_mixed_han_and_kana", detect_mixed_han_and_kana},
+        {"detect_german_uppercase_sharp_s", detect_german_uppercase_sharp_s},
     };
     if (argc != 2) {
         return 2;

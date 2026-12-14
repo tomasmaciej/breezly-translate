@@ -295,6 +295,23 @@ void session_cache_inheritance_and_limits() {
     CHECK(id_res.value().languages == (LanguagePair{"pl", "pl"}));
 }
 
+void cross_stage_placeholder_glossary_collision() {
+    auto engine = std::make_shared<MockEngine>();
+    auto glossary = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
+    // Target term literally contains "__BREEZLY_PH_0__" -> must not collide with
+    // PlaceholderProtector
+    CHECK(glossary->add_rule("TOKEN", "__BREEZLY_PH_0__"));
+
+    TranslationOptions opts;
+    opts.glossary = glossary;
+    opts.placeholder_protection = PlaceholderProtectionOptions{};
+
+    Translator translator(engine);
+    const auto res = translator.translate({"Hello {user} with TOKEN", {"en", "pl"}, opts});
+    CHECK(res);
+    CHECK(res.value().text == "Hello {user} with __BREEZLY_PH_0__");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -306,6 +323,7 @@ int main(int argc, char** argv) {
         {"session_lifecycle_and_reload", session_lifecycle_and_reload},
         {"session_concurrency", session_concurrency},
         {"session_cache_inheritance_and_limits", session_cache_inheritance_and_limits},
+        {"cross_stage_placeholder_glossary_collision", cross_stage_placeholder_glossary_collision},
     };
     if (argc != 2) {
         return 2;

@@ -135,7 +135,15 @@ typedef bool (*bt_engine_supports_fn)(void* user_data, const char* source_lang,
 /* Writes UTF-8 output into out_buffer (capacity out_capacity including NUL).
  * On success, writes required byte length (excluding NUL) to *out_written and returns BT_OK.
  * If out_buffer is NULL or out_capacity is too small, sets *out_written to required size
- * (excluding NUL) and returns BT_ERR_INSUFFICIENT_MEMORY so the adapter can grow and retry. */
+ * (excluding NUL) and returns BT_ERR_INSUFFICIENT_MEMORY so the adapter can grow and retry
+ * (up to a hard safety cap of 16 MiB).
+ *
+ * Thread safety:
+ * - supports() and translate() callbacks may be invoked concurrently if the translator or session
+ *   is used from multiple threads.
+ * - bt_glossary_t handles must not be mutated via bt_glossary_add_rule() concurrently with
+ *   bt_translator_translate(), bt_session_create(), or bt_stream_create(). Sessions and streams
+ *   snapshot glossary rules upon creation. */
 typedef bt_status_t (*bt_engine_translate_fn)(void* user_data, const char* text, size_t text_len,
                                               const char* source_lang, const char* target_lang,
                                               char* out_buffer, size_t out_capacity,

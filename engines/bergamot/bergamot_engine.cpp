@@ -169,7 +169,7 @@ Result<std::unique_ptr<ITranslationModel>> BergamotEngine::load_model(const Mode
                 std::lock_guard lk(m);
                 flag = false;
             }
-            cv.notify_one();
+            cv.notify_all();
         }
     };
 

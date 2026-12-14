@@ -28,7 +28,7 @@ struct StandaloneModelProvider::State {
                     std::lock_guard lock(state->mutex);
                     state->busy = false;
                 }
-                state->available.notify_one();
+                state->available.notify_all();
             }
         }
     };
