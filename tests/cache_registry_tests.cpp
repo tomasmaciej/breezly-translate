@@ -207,6 +207,34 @@ void cache_no_poisoning() {
     CHECK(cache->stats().entries == 1);
 }
 
+void cache_byte_bound_zero_and_overwrite() {
+    const LanguagePair pair{"en", "pl"};
+
+    // Zero-capacity cache never stores entries and records misses
+    TranslationCache zero_cache(TranslationCacheConfig{.max_entries = 0, .max_bytes = 1024});
+    zero_cache.put({pair, "mock", "m", "1", "a"}, "b");
+    CHECK(zero_cache.get({pair, "mock", "m", "1", "a"}) == std::nullopt);
+    CHECK(zero_cache.stats().entries == 0 && zero_cache.stats().misses == 1);
+
+    // Byte-bound eviction while entries < max_entries
+    TranslationCache byte_cache(TranslationCacheConfig{.max_entries = 100, .max_bytes = 45});
+    byte_cache.put({pair, "mock", "m", "1", "1234567890"}, "aaaaaaaaaa");  // ~30 bytes
+    CHECK(byte_cache.stats().entries == 1);
+    byte_cache.put({pair, "mock", "m", "1", "abcdefghij"},
+                   "bbbbbbbbbb");  // ~30 bytes -> evicts first
+    CHECK(byte_cache.stats().entries == 1);
+    CHECK(byte_cache.stats().evictions == 1);
+    CHECK(byte_cache.get({pair, "mock", "m", "1", "1234567890"}) == std::nullopt);
+    CHECK(byte_cache.get({pair, "mock", "m", "1", "abcdefghij"}) == "bbbbbbbbbb");
+
+    // Overwrite updates current_bytes_ accurately
+    const std::size_t bytes_before = byte_cache.stats().bytes;
+    byte_cache.put({pair, "mock", "m", "1", "abcdefghij"}, "b");
+    CHECK(byte_cache.stats().entries == 1);
+    CHECK(byte_cache.stats().bytes < bytes_before);
+    CHECK(byte_cache.get({pair, "mock", "m", "1", "abcdefghij"}) == "b");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -217,6 +245,7 @@ int main(int argc, char** argv) {
         {"cache_concurrency", cache_concurrency},
         {"language_registry_and_aliases", language_registry_and_aliases},
         {"cache_no_poisoning", cache_no_poisoning},
+        {"cache_byte_bound_zero_and_overwrite", cache_byte_bound_zero_and_overwrite},
     };
     if (argc != 2) {
         return 2;

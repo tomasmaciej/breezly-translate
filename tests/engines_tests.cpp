@@ -1,4 +1,5 @@
 #include <atomic>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -39,8 +40,11 @@ void expect_error(const Result<T>& result, TranslationErrorCode code) {
 struct TempDir {
     std::filesystem::path path;
     explicit TempDir(std::string_view suffix) {
+        static std::atomic<int> counter{0};
+        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         path = std::filesystem::temp_directory_path() /
-               ("breezly_engines_test_" + std::string(suffix));
+               ("breezly_engines_test_" + std::string(suffix) + "_" + std::to_string(stamp) + "_" +
+                std::to_string(counter.fetch_add(1)));
         std::filesystem::remove_all(path);
         std::filesystem::create_directories(path);
     }
@@ -482,6 +486,35 @@ void mlkit_custom_id_and_manifest_hardening() {
         TranslationErrorCode::invalid_argument);
 }
 
+void mlkit_statuses_and_manifest_dups() {
+    // Manifest duplicate model ID + version rejected
+    expect_error(
+        ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                             "[model.m]\nengine = bergamot\nversion = 1\npairs = pl->en\n"),
+        TranslationErrorCode::invalid_argument);
+
+    // ML Kit C bridge returning downloading (2) and unavailable (3) statuses
+    int status_code = 2;
+    MlKitCBridgeVtable vtable;
+    vtable.supports_language = c_mlkit_supports;
+    vtable.model_status = [](void* ud, const char*, const char*) -> int {
+        return *static_cast<int*>(ud);
+    };
+    vtable.translate = c_mlkit_translate;
+    vtable.user_data = &status_code;
+
+    auto bridge = make_c_mlkit_bridge(vtable).value();
+    auto engine = MlKitEngine::create(std::move(bridge)).value();
+    Translator translator(engine);
+    // downloading + require_downloaded -> model_not_found
+    expect_error(translator.translate({"Hi", {"en", "pl"}}), TranslationErrorCode::model_not_found);
+
+    // unavailable -> unsupported_language_pair
+    status_code = 3;
+    expect_error(translator.translate({"Hi", {"en", "pl"}}),
+                 TranslationErrorCode::unsupported_language_pair);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -493,6 +526,7 @@ int main(int argc, char** argv) {
         {"mlkit_c_bridge_and_cancellation", mlkit_c_bridge_and_cancellation},
         {"mlkit_c_bridge_overflow_rejection", mlkit_c_bridge_overflow_rejection},
         {"mlkit_custom_id_and_manifest_hardening", mlkit_custom_id_and_manifest_hardening},
+        {"mlkit_statuses_and_manifest_dups", mlkit_statuses_and_manifest_dups},
     };
     if (argc != 2) {
         return 2;

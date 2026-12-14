@@ -93,6 +93,10 @@ std::uint32_t to_lower_latin(std::uint32_t cp) noexcept {
             return 0x017C;  // Ż -> ż
         case 0x0152:
             return 0x0153;  // Œ -> œ
+        case 0x0178:
+            return 0x00FF;  // Ÿ -> ÿ
+        case 0x1E9E:
+            return 0x00DF;  // ẞ -> ß
         default:
             return cp;
     }
@@ -121,7 +125,7 @@ const std::vector<WordLexicon>& latin_lexicons() {
             {"is",   "are",  "was",  "were", "for",  "not",    "you",  "your",
              "but",  "can",  "will", "all",  "one",  "out",    "who",  "how",
              "our",  "into", "has",  "had",  "been", "more",   "than", "some",
-             "time", "very", "just", "know", "take", "people", "year", "into"},
+             "time", "very", "just", "know", "take", "people", "year"},
             {"th", "wh", "sh", "ing", "tion", "ght", "ould"},
         },
         {

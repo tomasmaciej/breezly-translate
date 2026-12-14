@@ -4,6 +4,7 @@ project(Breezly VERSION 0.8.0 LANGUAGES C CXX)
 include(GNUInstallDirs)
 
 option(BREEZLY_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
+option(BREEZLY_ENABLE_TSAN "Enable ThreadSanitizer (GCC/Clang)" OFF)
 option(BREEZLY_BUILD_C_API "Build C ABI bindings" ON)
 option(BREEZLY_BUILD_BERGAMOT_ENGINE "Build Mozilla Bergamot engine adapter" ON)
 option(BREEZLY_BUILD_MLKIT_ENGINE "Build Google ML Kit engine adapter" ON)
@@ -48,12 +49,25 @@ endfunction()
 
 breezly_warnings(breezly)
 
+if(BREEZLY_ENABLE_SANITIZERS AND BREEZLY_ENABLE_TSAN)
+    message(FATAL_ERROR "BREEZLY_ENABLE_SANITIZERS and BREEZLY_ENABLE_TSAN cannot be enabled together")
+endif()
+
 if(BREEZLY_ENABLE_SANITIZERS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
         target_compile_options(breezly PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
         target_link_options(breezly PUBLIC -fsanitize=address,undefined)
     else()
         message(FATAL_ERROR "Sanitizer option requires GCC or Clang with GNU-style flags")
+    endif()
+endif()
+
+if(BREEZLY_ENABLE_TSAN)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+        target_compile_options(breezly PUBLIC -fsanitize=thread -fno-omit-frame-pointer)
+        target_link_options(breezly PUBLIC -fsanitize=thread)
+    else()
+        message(FATAL_ERROR "TSan option requires GCC or Clang with GNU-style flags")
     endif()
 endif()
 
@@ -131,7 +145,7 @@ if(BUILD_TESTING)
     foreach(test_name IN ITEMS basic_streaming abbreviations_and_decimals cjk_and_paragraphs
             incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter
             large_unpunctuated_chunk_linear buggy_or_throwing_segmenter
-            quotes_ellipsis_and_cjk_closing)
+            quotes_ellipsis_and_cjk_closing multibyte_forced_split_no_spaces)
         add_test(NAME breezly_stream_${test_name} COMMAND breezly_streaming_tests ${test_name})
         set_tests_properties(breezly_stream_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -162,7 +176,7 @@ if(BUILD_TESTING)
     breezly_warnings(breezly_cache_registry_tests)
     foreach(test_name IN ITEMS cache_hit_miss_and_bypass cache_eviction_lru_and_byte_bounds
             cache_with_placeholders_and_stream cache_concurrency language_registry_and_aliases
-            cache_no_poisoning)
+            cache_no_poisoning cache_byte_bound_zero_and_overwrite)
         add_test(NAME breezly_cache_reg_${test_name} COMMAND breezly_cache_registry_tests ${test_name})
         set_tests_properties(breezly_cache_reg_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -185,7 +199,7 @@ if(BUILD_TESTING)
         foreach(test_name IN ITEMS manifest_parse_and_validation bergamot_lifecycle_and_translation
                 bergamot_errors_and_cancellation mlkit_offline_and_download_policy
                 mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection
-                mlkit_custom_id_and_manifest_hardening)
+                mlkit_custom_id_and_manifest_hardening mlkit_statuses_and_manifest_dups)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()
@@ -198,7 +212,7 @@ if(BUILD_TESTING)
         breezly_warnings(breezly_c_api_tests)
         foreach(test_name IN ITEMS basic_and_version validation_and_errors
                 glossary_and_placeholders cache_and_session streaming_and_cancellation
-                uninit_error_and_overflow)
+                uninit_error_and_overflow coverage_defaults_and_edge_cases)
             add_test(NAME breezly_c_api_${test_name} COMMAND breezly_c_api_tests ${test_name})
             set_tests_properties(breezly_c_api_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()

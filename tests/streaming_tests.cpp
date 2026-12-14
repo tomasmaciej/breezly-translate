@@ -306,6 +306,35 @@ void quotes_ellipsis_and_cjk_closing() {
     }
 }
 
+void multibyte_forced_split_no_spaces() {
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
+    auto stream = translator.create_stream({"en", "pl"}, {.max_buffer_bytes = 8}).value();
+
+    // Continuous 4-byte emojis with no spaces: 5 * 4 = 20 bytes
+    const std::string emojis = "🌍🌍🌍🌍🌍";
+    auto r = stream.push(emojis);
+    CHECK(r && !r.value().empty());
+    CHECK(stream.buffered_bytes() <= 8);
+    auto fin = stream.finish();
+    CHECK(fin);
+    std::string combined;
+    for (const auto& item : r.value()) {
+        combined += item.text;
+    }
+    for (const auto& item : fin.value()) {
+        combined += item.text;
+    }
+    CHECK(combined == emojis);
+
+    // Early 2nd-byte UTF-8 rejection (overlong 0xE0 0x80 and surrogate 0xED 0xA0)
+    IncrementalUtf8Validator v;
+    CHECK(!v.push("\xE0\x80"));
+    CHECK(v.pending_bytes() == 0);
+    CHECK(!v.push("\xED\xA0"));
+    CHECK(v.pending_bytes() == 0);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -320,6 +349,7 @@ int main(int argc, char** argv) {
         {"large_unpunctuated_chunk_linear", large_unpunctuated_chunk_linear},
         {"buggy_or_throwing_segmenter", buggy_or_throwing_segmenter},
         {"quotes_ellipsis_and_cjk_closing", quotes_ellipsis_and_cjk_closing},
+        {"multibyte_forced_split_no_spaces", multibyte_forced_split_no_spaces},
     };
     if (argc != 2) {
         return 2;

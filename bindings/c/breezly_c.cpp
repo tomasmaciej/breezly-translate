@@ -343,8 +343,10 @@ class CallbackEngine final : public ITranslationEngine {
 
 extern "C" {
 
+#define BT_STR_IMPL(x) #x
+#define BT_STR(x) BT_STR_IMPL(x)
 const char* bt_version_string(void) {
-    return "0.8.0";
+    return BT_STR(BT_VERSION_MAJOR) "." BT_STR(BT_VERSION_MINOR) "." BT_STR(BT_VERSION_PATCH);
 }
 
 bt_translator_config_t bt_translator_config_default(void) {

@@ -25,6 +25,8 @@ class Translator {
 
     Translator(const Translator&) = default;
     Translator& operator=(const Translator&) = delete;
+    Translator(Translator&&) noexcept = default;
+    Translator& operator=(Translator&&) = delete;
 
     [[nodiscard]] const std::shared_ptr<TranslationCache>& cache() const noexcept {
         return cache_;

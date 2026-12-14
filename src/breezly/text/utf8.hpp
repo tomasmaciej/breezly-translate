@@ -15,6 +15,7 @@ namespace breezly {
                                                   std::size_t max_bytes) noexcept;
 
 // Stateful incremental UTF-8 validator for chunked streaming input.
+// Rejects ill-formed 2nd bytes immediately per Unicode Table 3-7 and resets state on error.
 class IncrementalUtf8Validator {
    public:
     [[nodiscard]] bool push(std::string_view chunk) noexcept;
@@ -32,8 +33,8 @@ class IncrementalUtf8Validator {
    private:
     std::size_t remaining_ = 0;
     std::size_t pending_bytes_ = 0;
-    std::uint32_t codepoint_ = 0;
-    std::uint32_t minimum_ = 0;
+    std::uint8_t next_min_ = 0x80;
+    std::uint8_t next_max_ = 0xBF;
 };
 
 }  // namespace breezly

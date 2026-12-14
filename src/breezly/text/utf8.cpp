@@ -28,34 +28,53 @@ bool IncrementalUtf8Validator::push(std::string_view chunk) noexcept {
             if (byte >= 0xC2 && byte <= 0xDF) {
                 remaining_ = 1;
                 pending_bytes_ = 1;
-                codepoint_ = byte & 0x1F;
-                minimum_ = 0x80;
-            } else if (byte >= 0xE0 && byte <= 0xEF) {
+                next_min_ = 0x80;
+                next_max_ = 0xBF;
+            } else if (byte == 0xE0) {
                 remaining_ = 2;
                 pending_bytes_ = 1;
-                codepoint_ = byte & 0x0F;
-                minimum_ = 0x800;
-            } else if (byte >= 0xF0 && byte <= 0xF4) {
+                next_min_ = 0xA0;
+                next_max_ = 0xBF;
+            } else if ((byte >= 0xE1 && byte <= 0xEC) || (byte >= 0xEE && byte <= 0xEF)) {
+                remaining_ = 2;
+                pending_bytes_ = 1;
+                next_min_ = 0x80;
+                next_max_ = 0xBF;
+            } else if (byte == 0xED) {
+                remaining_ = 2;
+                pending_bytes_ = 1;
+                next_min_ = 0x80;
+                next_max_ = 0x9F;
+            } else if (byte == 0xF0) {
                 remaining_ = 3;
                 pending_bytes_ = 1;
-                codepoint_ = byte & 0x07;
-                minimum_ = 0x10000;
+                next_min_ = 0x90;
+                next_max_ = 0xBF;
+            } else if (byte >= 0xF1 && byte <= 0xF3) {
+                remaining_ = 3;
+                pending_bytes_ = 1;
+                next_min_ = 0x80;
+                next_max_ = 0xBF;
+            } else if (byte == 0xF4) {
+                remaining_ = 3;
+                pending_bytes_ = 1;
+                next_min_ = 0x80;
+                next_max_ = 0x8F;
             } else {
+                reset();
                 return false;
             }
         } else {
-            if ((byte & 0xC0) != 0x80) {
+            if (byte < next_min_ || byte > next_max_) {
+                reset();
                 return false;
             }
-            codepoint_ = (codepoint_ << 6) | (byte & 0x3F);
+            next_min_ = 0x80;
+            next_max_ = 0xBF;
             ++pending_bytes_;
             --remaining_;
             if (remaining_ == 0) {
                 pending_bytes_ = 0;
-                if (codepoint_ < minimum_ || codepoint_ > 0x10FFFF ||
-                    (codepoint_ >= 0xD800 && codepoint_ <= 0xDFFF)) {
-                    return false;
-                }
             }
         }
     }
@@ -65,8 +84,8 @@ bool IncrementalUtf8Validator::push(std::string_view chunk) noexcept {
 void IncrementalUtf8Validator::reset() noexcept {
     remaining_ = 0;
     pending_bytes_ = 0;
-    codepoint_ = 0;
-    minimum_ = 0;
+    next_min_ = 0x80;
+    next_max_ = 0xBF;
 }
 
 }  // namespace breezly

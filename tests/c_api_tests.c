@@ -333,6 +333,53 @@ static void test_uninit_error_and_overflow(void) {
     bt_translator_destroy(translator);
 }
 
+static void test_coverage_defaults_and_edge_cases(void) {
+    bt_translator_config_t tcfg = bt_translator_config_default();
+    CHECK(tcfg.max_input_bytes > 0 && tcfg.max_output_bytes > 0);
+    bt_cache_config_t ccfg = bt_cache_config_default();
+    CHECK(ccfg.max_entries > 0 && ccfg.max_bytes > 0);
+    bt_stream_options_t sopts = bt_stream_options_default();
+    CHECK(sopts.max_buffer_bytes > 0);
+
+    /* Null/empty edge cases */
+    bt_glossary_t* g = NULL;
+    bt_error_t err = BT_ERROR_INIT;
+    CHECK(bt_glossary_create("en", NULL, &g, &err) == BT_ERR_INVALID_ARGUMENT);
+    bt_error_clear(&err);
+
+    mock_ctx_t ctx = {0};
+    bt_engine_t* engine = make_mock_engine(&ctx);
+    bt_translator_t* translator = NULL;
+    CHECK(bt_translator_create(engine, &tcfg, NULL, &translator, &err) == BT_OK);
+    bt_engine_destroy(engine);
+
+    /* NULL text with len 0 succeeds (empty no-op), NULL text with len > 0 fails */
+    bt_translation_result_t res = {0};
+    CHECK(bt_translator_translate(translator, NULL, 0, "en", "pl", NULL, NULL, &res, &err) ==
+          BT_OK);
+    CHECK(strcmp(res.text, "") == 0);
+    bt_translation_result_free(&res);
+    CHECK(bt_translator_translate(translator, NULL, 3, "en", "pl", NULL, NULL, &res, &err) ==
+          BT_ERR_INVALID_ARGUMENT);
+    bt_error_clear(&err);
+
+    /* Session stream + cancel + buffered_bytes */
+    bt_session_t* session = NULL;
+    CHECK(bt_session_create(translator, "en", "pl", NULL, &session, &err) == BT_OK);
+    bt_stream_t* stream = NULL;
+    CHECK(bt_session_create_stream(session, &sopts, &stream, &err) == BT_OK);
+    bt_translation_result_list_t list = {0};
+    CHECK(bt_stream_push(stream, "Pending", 7, NULL, &list, &err) == BT_OK);
+    CHECK(bt_stream_buffered_bytes(stream) == 7);
+    bt_translation_result_list_free(&list);
+    bt_stream_cancel(stream);
+    CHECK(bt_stream_state(stream) == BT_STREAM_CANCELLED);
+    CHECK(bt_stream_buffered_bytes(stream) == 0);
+    bt_stream_destroy(stream);
+    bt_session_destroy(session);
+    bt_translator_destroy(translator);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         return 2;
@@ -359,6 +406,10 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "uninit_error_and_overflow") == 0) {
         test_uninit_error_and_overflow();
+        return 0;
+    }
+    if (strcmp(argv[1], "coverage_defaults_and_edge_cases") == 0) {
+        test_coverage_defaults_and_edge_cases();
         return 0;
     }
     return 2;
