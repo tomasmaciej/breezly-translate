@@ -1,9 +1,12 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -68,10 +71,24 @@ class Glossary {
         std::string normalized_source;
     };
 
-    void sort_rules();
+    struct TrieNode {
+        // Sorted by folded codepoint for compact storage and fast lookup.
+        std::vector<std::pair<std::uint32_t, std::size_t>> children;
+        // Indices into rules_ terminating at this node, sorted by descending match priority.
+        std::vector<std::size_t> terminal_rules;
+    };
+
+    [[nodiscard]] static bool rule_has_higher_priority(const CompiledRule& a,
+                                                       const CompiledRule& b) noexcept;
+    [[nodiscard]] std::size_t get_or_create_child(std::size_t node_idx, std::uint32_t folded_cp);
+    void sort_terminal_rules(std::size_t node_idx);
 
     LanguagePair languages_{};
     std::vector<CompiledRule> rules_;
+    std::vector<TrieNode> trie_;
+    // Direct O(1) root transition table for folded ASCII codepoints [0..127] (0 = no child).
+    std::array<std::size_t, 128> root_ascii_{};
+    std::size_t targets_with_token_prefix_ = 0;
 };
 
 }  // namespace breezly

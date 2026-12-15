@@ -223,6 +223,53 @@ void placeholder_boolean_html_and_overlapping_prefix() {
     CHECK(html_restored && html_restored.value() == html_input);
 }
 
+void glossary_trie_priority_updates_and_copy() {
+    Glossary g({"en", "pl"});
+    // Same folded path with 3 distinct rules: CS "Mana", CS "mana", CI "MANA"
+    CHECK(g.add_rule("Mana", "ManaCS", true, true));
+    CHECK(g.add_rule("mana", "manaCS", true, true));
+    CHECK(g.add_rule("MANA", "ManaCI", false, false));
+    // Longer prefix rule that can fail whole-word while shorter CI rule succeeds
+    CHECK(g.add_rule("Mana Potion", "MiksturaMany", false, true));
+    // Add 200 additional rules sharing the same prefix to exercise branching trie nodes
+    for (int i = 0; i < 200; ++i) {
+        CHECK(g.add_rule("TermKey" + std::to_string(i), "Cel" + std::to_string(i), false, true));
+    }
+    CHECK(g.size() == 204);
+
+    auto m1 = g.apply_before_translation("Mana mana MaNa Mana Potion Mana PotionX TermKey199");
+    CHECK(m1);
+    auto r1 = g.restore_after_translation(m1.value().text, m1.value().replacements);
+    CHECK(r1 && r1.value() == "ManaCS manaCS ManaCI MiksturaMany ManaCS PotionX Cel199");
+
+    // Token-prefix collision flag must stay accurate across rule updates (on -> off -> on)
+    CHECK(g.add_rule("A", "__BREEZLY_GLOSSARY_0__", true, true));
+    auto m2 = g.apply_before_translation("A and Mana");
+    CHECK(m2);
+    auto r2 = g.restore_after_translation(m2.value().text, m2.value().replacements);
+    CHECK(r2 && r2.value() == "__BREEZLY_GLOSSARY_0__ and ManaCS");
+
+    CHECK(g.add_rule("A", "NormalA", true, true));
+    auto m3 = g.apply_before_translation("A and Mana");
+    CHECK(m3);
+    auto r3 = g.restore_after_translation(m3.value().text, m3.value().replacements);
+    CHECK(r3 && r3.value() == "NormalA and ManaCS");
+
+    // Copy snapshot (as used by C ABI) must stay independent and valid after mutating original
+    Glossary snapshot = g;
+    CHECK(g.add_rule("TermKey199", "Zmieniony199", false, true));
+    auto m_snap = snapshot.apply_before_translation("TermKey199");
+    CHECK(m_snap);
+    auto r_snap =
+        snapshot.restore_after_translation(m_snap.value().text, m_snap.value().replacements);
+    CHECK(r_snap && r_snap.value() == "Cel199");
+
+    auto m_orig = g.apply_before_translation("TermKey199");
+    CHECK(m_orig);
+    auto r_orig = g.restore_after_translation(m_orig.value().text, m_orig.value().replacements);
+    CHECK(r_orig && r_orig.value() == "Zmieniony199");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -237,6 +284,7 @@ int main(int argc, char** argv) {
          glossary_multibyte_utf8_and_overlapping_prefix},
         {"placeholder_boolean_html_and_overlapping_prefix",
          placeholder_boolean_html_and_overlapping_prefix},
+        {"glossary_trie_priority_updates_and_copy", glossary_trie_priority_updates_and_copy},
     };
     if (argc != 2) {
         return 2;

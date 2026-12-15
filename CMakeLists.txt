@@ -159,7 +159,8 @@ if(BUILD_TESTING)
             placeholder_kinds_and_restoration placeholder_corruption_detection
             glossary_case_whole_word_and_collision placeholder_edge_cases
             glossary_multibyte_utf8_and_overlapping_prefix
-            placeholder_boolean_html_and_overlapping_prefix)
+            placeholder_boolean_html_and_overlapping_prefix
+            glossary_trie_priority_updates_and_copy)
         add_test(NAME breezly_text_${test_name} COMMAND breezly_text_tests ${test_name})
         set_tests_properties(breezly_text_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()

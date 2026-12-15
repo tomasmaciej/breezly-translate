@@ -1,7 +1,9 @@
 #include "breezly/text/glossary.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
+#include <limits>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -11,25 +13,8 @@
 namespace breezly {
 namespace {
 
-std::size_t utf8_codepoint_width(std::string_view text, std::size_t idx) noexcept {
-    if (idx >= text.size()) {
-        return 0;
-    }
-    const auto b0 = static_cast<unsigned char>(text[idx]);
-    std::size_t width = 1;
-    if (b0 < 0x80) {
-        width = 1;
-    } else if ((b0 & 0xE0) == 0xC0) {
-        width = 2;
-    } else if ((b0 & 0xF0) == 0xE0) {
-        width = 3;
-    } else if ((b0 & 0xF8) == 0xF0) {
-        width = 4;
-    } else {
-        return 1;
-    }
-    return (idx + width <= text.size()) ? width : (text.size() - idx);
-}
+constexpr std::string_view kGlossaryTokenPrefix = "__BREEZLY_GLOSSARY_";
+constexpr std::string_view kGlossaryTokenSuffix = "__";
 
 std::uint32_t decode_utf8(std::string_view text, std::size_t& idx) noexcept {
     if (idx >= text.size()) {
@@ -91,9 +76,14 @@ void append_utf8(std::string& out, std::uint32_t cp) {
     }
 }
 
+inline std::uint32_t fold_ascii(unsigned char b) noexcept {
+    return (b >= 'A' && b <= 'Z') ? static_cast<std::uint32_t>(b + ('a' - 'A'))
+                                  : static_cast<std::uint32_t>(b);
+}
+
 std::uint32_t fold_codepoint(std::uint32_t cp) noexcept {
-    if (cp >= 'A' && cp <= 'Z') {
-        return cp + ('a' - 'A');
+    if (cp < 0x80) {
+        return fold_ascii(static_cast<unsigned char>(cp));
     }
     if ((cp >= 0x00C0 && cp <= 0x00D6) || (cp >= 0x00D8 && cp <= 0x00DE)) {
         return cp + 0x20;
@@ -153,28 +143,35 @@ bool is_word_codepoint(std::uint32_t cp) noexcept {
     return false;
 }
 
-// Allocation-free case-insensitive prefix match at UTF-8 lead byte text[pos..].
-bool match_case_insensitive_at(std::string_view text, std::size_t pos,
-                               std::string_view folded_pattern,
-                               std::size_t& out_matched_len) noexcept {
-    std::size_t t_idx = pos;
-    std::size_t p_idx = 0;
-    while (p_idx < folded_pattern.size()) {
-        if (t_idx >= text.size()) {
-            return false;
+std::size_t find_child(const std::vector<std::pair<std::uint32_t, std::size_t>>& children,
+                       std::uint32_t folded_cp) noexcept {
+    if (children.size() <= 8) {
+        for (const auto& [edge_cp, child_idx] : children) {
+            if (edge_cp == folded_cp) {
+                return child_idx;
+            }
+            if (edge_cp > folded_cp) {
+                return 0;
+            }
         }
-        const std::uint32_t t_cp = fold_codepoint(decode_utf8(text, t_idx));
-        const std::uint32_t p_cp = decode_utf8(folded_pattern, p_idx);
-        if (t_cp != p_cp) {
-            return false;
-        }
+        return 0;
     }
-    out_matched_len = t_idx - pos;
-    return true;
+    const auto it = std::lower_bound(
+        children.begin(), children.end(), folded_cp,
+        [](const auto& entry, std::uint32_t target) noexcept { return entry.first < target; });
+    if (it != children.end() && it->first == folded_cp) {
+        return it->second;
+    }
+    return 0;
 }
 
 std::string make_glossary_token(std::size_t index) {
-    return "__BREEZLY_GLOSSARY_" + std::to_string(index) + "__";
+    return std::string(kGlossaryTokenPrefix) + std::to_string(index) +
+           std::string(kGlossaryTokenSuffix);
+}
+
+bool contains_token_prefix(std::string_view sv) noexcept {
+    return sv.find(kGlossaryTokenPrefix) != std::string_view::npos;
 }
 
 }  // namespace
@@ -190,18 +187,50 @@ std::vector<std::string_view> Glossary::target_terms() const {
     return terms;
 }
 
-void Glossary::sort_rules() {
-    std::sort(rules_.begin(), rules_.end(), [](const CompiledRule& a, const CompiledRule& b) {
-        if (a.normalized_source.size() != b.normalized_source.size()) {
-            return a.normalized_source.size() > b.normalized_source.size();
+bool Glossary::rule_has_higher_priority(const CompiledRule& a, const CompiledRule& b) noexcept {
+    if (a.normalized_source.size() != b.normalized_source.size()) {
+        return a.normalized_source.size() > b.normalized_source.size();
+    }
+    if (a.rule.source_term.size() != b.rule.source_term.size()) {
+        return a.rule.source_term.size() > b.rule.source_term.size();
+    }
+    if (a.rule.case_sensitive != b.rule.case_sensitive) {
+        return a.rule.case_sensitive;
+    }
+    return a.rule.source_term < b.rule.source_term;
+}
+
+std::size_t Glossary::get_or_create_child(std::size_t node_idx, std::uint32_t folded_cp) {
+    if (node_idx == 0 && folded_cp < root_ascii_.size()) {
+        if (root_ascii_[folded_cp] != 0) {
+            return root_ascii_[folded_cp];
         }
-        if (a.rule.source_term.size() != b.rule.source_term.size()) {
-            return a.rule.source_term.size() > b.rule.source_term.size();
-        }
-        if (a.rule.case_sensitive != b.rule.case_sensitive) {
-            return a.rule.case_sensitive;
-        }
-        return a.rule.source_term < b.rule.source_term;
+        const std::size_t child_idx = trie_.size();
+        trie_.emplace_back();
+        root_ascii_[folded_cp] = child_idx;
+        return child_idx;
+    }
+    auto& children = trie_[node_idx].children;
+    const auto it = std::lower_bound(
+        children.begin(), children.end(), folded_cp,
+        [](const auto& entry, std::uint32_t target) noexcept { return entry.first < target; });
+    if (it != children.end() && it->first == folded_cp) {
+        return it->second;
+    }
+    const std::size_t insert_pos = static_cast<std::size_t>(it - children.begin());
+    const std::size_t child_idx = trie_.size();
+    trie_.emplace_back();
+    // Re-acquire reference after potential vector reallocation of trie_.
+    auto& refreshed_children = trie_[node_idx].children;
+    refreshed_children.insert(refreshed_children.begin() + static_cast<std::ptrdiff_t>(insert_pos),
+                              {folded_cp, child_idx});
+    return child_idx;
+}
+
+void Glossary::sort_terminal_rules(std::size_t node_idx) {
+    auto& terminals = trie_[node_idx].terminal_rules;
+    std::sort(terminals.begin(), terminals.end(), [&](std::size_t lhs, std::size_t rhs) noexcept {
+        return rule_has_higher_priority(rules_[lhs], rules_[rhs]);
     });
 }
 
@@ -221,17 +250,43 @@ Result<std::monostate> Glossary::add_rule(std::string_view source_term,
     std::string normalized =
         case_sensitive ? std::string(source_term) : normalize_case_utf8(source_term);
 
-    for (auto& existing : rules_) {
+    if (trie_.empty()) {
+        trie_.emplace_back();  // Root node at index 0.
+    }
+
+    // Walk/insert along the folded codepoint path of source_term.
+    // Both CS and CI rules share the folded path so lookups visit all candidate rules in one pass.
+    std::size_t curr_node = 0;
+    std::size_t idx = 0;
+    while (idx < source_term.size()) {
+        const std::uint32_t folded_cp = fold_codepoint(decode_utf8(source_term, idx));
+        curr_node = get_or_create_child(curr_node, folded_cp);
+    }
+
+    const bool new_has_prefix = contains_token_prefix(target_term);
+
+    for (std::size_t rule_idx : trie_[curr_node].terminal_rules) {
+        CompiledRule& existing = rules_[rule_idx];
         if (existing.rule.case_sensitive == case_sensitive &&
             existing.normalized_source == normalized) {
-            existing.rule.source_term = std::string(source_term);
-            existing.rule.target_term = std::string(target_term);
+            const bool old_has_prefix = contains_token_prefix(existing.rule.target_term);
+            std::string new_source(source_term);
+            std::string new_target(target_term);
+            existing.rule.source_term = std::move(new_source);
+            existing.rule.target_term = std::move(new_target);
             existing.rule.match_whole_word = match_whole_word;
-            sort_rules();
+            if (old_has_prefix && !new_has_prefix) {
+                --targets_with_token_prefix_;
+            } else if (!old_has_prefix && new_has_prefix) {
+                ++targets_with_token_prefix_;
+            }
+            sort_terminal_rules(curr_node);
             return std::monostate{};
         }
     }
 
+    const std::size_t new_rule_idx = rules_.size();
+    trie_[curr_node].terminal_rules.reserve(trie_[curr_node].terminal_rules.size() + 1);
     rules_.push_back(CompiledRule{
         GlossaryRule{
             std::string(source_term),
@@ -241,8 +296,11 @@ Result<std::monostate> Glossary::add_rule(std::string_view source_term,
         },
         std::move(normalized),
     });
-
-    sort_rules();
+    trie_[curr_node].terminal_rules.push_back(new_rule_idx);
+    if (new_has_prefix) {
+        ++targets_with_token_prefix_;
+    }
+    sort_terminal_rules(curr_node);
     return std::monostate{};
 }
 
@@ -256,33 +314,62 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
         return TranslationError{
             TranslationErrorCode::invalid_utf8, "Input text is not valid UTF-8", {}};
     }
-    if (rules_.empty() || text.empty()) {
+    if (rules_.empty() || trie_.empty() || text.empty()) {
         return MaskedText{std::string(text), {}};
     }
 
-    const auto token_collides = [&](std::string_view token) -> bool {
-        if (text.find(token) != std::string_view::npos) {
-            return true;
-        }
-        for (const auto& compiled : rules_) {
-            if (compiled.rule.target_term.find(token) != std::string_view::npos) {
-                return true;
+    // Precompute O(1) first-byte bitmask for skip_tokens and O(1) fast-path flags for token
+    // collision detection so normal inputs never re-scan text/rules on every match.
+    std::array<std::uint64_t, 4> skip_first_byte{};
+    bool has_skip_tokens = false;
+    bool skip_has_token_prefix = false;
+    for (const auto& skip : skip_tokens) {
+        if (!skip.empty()) {
+            has_skip_tokens = true;
+            const auto b = static_cast<unsigned char>(skip[0]);
+            skip_first_byte[b >> 6] |= (std::uint64_t{1} << (b & 63));
+            if (!skip_has_token_prefix && contains_token_prefix(skip)) {
+                skip_has_token_prefix = true;
             }
         }
-        for (const auto& skip : skip_tokens) {
-            if (skip.find(token) != std::string_view::npos) {
-                return true;
+    }
+    const auto has_skip_first = [&](char c) noexcept -> bool {
+        const auto b = static_cast<unsigned char>(c);
+        return (skip_first_byte[b >> 6] & (std::uint64_t{1} << (b & 63))) != 0;
+    };
+
+    const bool text_has_token_prefix = contains_token_prefix(text);
+    const bool any_collision_possible =
+        text_has_token_prefix || (targets_with_token_prefix_ > 0) || skip_has_token_prefix;
+
+    const auto token_collides = [&](std::string_view token) noexcept -> bool {
+        if (!any_collision_possible) {
+            return false;
+        }
+        if (text_has_token_prefix && text.find(token) != std::string_view::npos) {
+            return true;
+        }
+        if (targets_with_token_prefix_ > 0) {
+            for (const auto& compiled : rules_) {
+                if (compiled.rule.target_term.find(token) != std::string_view::npos) {
+                    return true;
+                }
+            }
+        }
+        if (skip_has_token_prefix) {
+            for (const auto& skip : skip_tokens) {
+                if (skip.find(token) != std::string_view::npos) {
+                    return true;
+                }
             }
         }
         return false;
     };
 
-    std::string out;
-    out.reserve(text.size());
-    std::unordered_map<std::string, std::string> replacements;
-    std::size_t next_id = 0;
-
     const auto starts_with_skip_token = [&](std::size_t pos) noexcept -> bool {
+        if (!has_skip_tokens || pos >= text.size() || !has_skip_first(text[pos])) {
+            return false;
+        }
         for (const auto& skip : skip_tokens) {
             if (!skip.empty() && pos + skip.size() <= text.size() &&
                 text.substr(pos, skip.size()) == skip) {
@@ -292,72 +379,142 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
         return false;
     };
 
+    std::string out;
+    std::unordered_map<std::string, std::string> replacements;
+    std::size_t next_id = 0;
+
+    constexpr std::size_t kNoRule = std::numeric_limits<std::size_t>::max();
+    std::size_t copy_start = 0;
     std::size_t i = 0;
     std::size_t last_skip_end = std::string_view::npos;
+
     while (i < text.size()) {
-        std::size_t best_skip_len = 0;
-        for (const auto& skip : skip_tokens) {
-            if (skip.size() > best_skip_len && i + skip.size() <= text.size() &&
-                text.substr(i, skip.size()) == skip) {
-                best_skip_len = skip.size();
+        if (has_skip_tokens && has_skip_first(text[i])) {
+            std::size_t best_skip_len = 0;
+            for (const auto& skip : skip_tokens) {
+                if (skip.size() > best_skip_len && i + skip.size() <= text.size() &&
+                    text.substr(i, skip.size()) == skip) {
+                    best_skip_len = skip.size();
+                }
+            }
+            if (best_skip_len > 0) {
+                i += best_skip_len;
+                last_skip_end = i;
+                continue;
             }
         }
-        if (best_skip_len > 0) {
-            out.append(text.substr(i, best_skip_len));
-            i += best_skip_len;
-            last_skip_end = i;
+
+        // First codepoint transition from root (direct O(1) lookup for ASCII).
+        const auto b0 = static_cast<unsigned char>(text[i]);
+        std::size_t scan_pos = i;
+        std::size_t node = 0;
+        if (b0 < 0x80) {
+            node = root_ascii_[fold_ascii(b0)];
+            scan_pos = i + 1;
+        } else {
+            const std::uint32_t fcp = fold_codepoint(decode_utf8(text, scan_pos));
+            if (fcp < root_ascii_.size()) {
+                node = root_ascii_[fcp];
+            } else {
+                node = find_child(trie_[0].children, fcp);
+            }
+        }
+
+        if (node == 0) {
+            i = scan_pos;
             continue;
         }
 
-        bool matched = false;
-        for (const CompiledRule& compiled : rules_) {
-            std::size_t matched_len = 0;
-            if (compiled.rule.case_sensitive) {
-                const std::size_t len = compiled.rule.source_term.size();
-                if (i + len <= text.size() && text.substr(i, len) == compiled.rule.source_term) {
-                    matched_len = len;
-                }
-            } else {
-                match_case_insensitive_at(text, i, compiled.normalized_source, matched_len);
-            }
+        const std::size_t first_char_end = scan_pos;
+        std::size_t best_rule_idx = kNoRule;
+        std::size_t best_matched_len = 0;
+        bool left_checked = false;
+        bool left_ok = true;
 
-            if (matched_len == 0) {
-                continue;
-            }
-            if (compiled.rule.match_whole_word) {
-                // Treat boundaries adjacent to opaque skip_tokens (e.g. HTML tags or placeholders
-                // such as __BREEZLY_PH_0__) as word boundaries even though tokens use '_'.
-                const bool left_is_skip = (i == last_skip_end);
-                if (!left_is_skip && i > 0 && is_word_codepoint(decode_utf8_prev(text, i))) {
-                    continue;
-                }
-                const std::size_t after_pos = i + matched_len;
-                if (after_pos < text.size() && !starts_with_skip_token(after_pos)) {
-                    std::size_t after = after_pos;
-                    if (is_word_codepoint(decode_utf8(text, after))) {
+        while (node != 0) {
+            const auto& terminals = trie_[node].terminal_rules;
+            if (!terminals.empty()) {
+                const std::size_t candidate_len = scan_pos - i;
+                for (std::size_t rule_idx : terminals) {
+                    if (best_rule_idx != kNoRule &&
+                        !rule_has_higher_priority(rules_[rule_idx], rules_[best_rule_idx])) {
+                        // terminal_rules is sorted by descending priority, so no later entry here
+                        // can beat best_rule_idx.
+                        break;
+                    }
+                    const CompiledRule& compiled = rules_[rule_idx];
+                    if (compiled.rule.case_sensitive &&
+                        text.substr(i, candidate_len) != compiled.rule.source_term) {
                         continue;
                     }
+                    if (compiled.rule.match_whole_word) {
+                        if (!left_checked) {
+                            left_checked = true;
+                            const bool left_is_skip = (i == last_skip_end);
+                            if (!left_is_skip && i > 0 &&
+                                is_word_codepoint(decode_utf8_prev(text, i))) {
+                                left_ok = false;
+                            }
+                        }
+                        if (!left_ok) {
+                            continue;
+                        }
+                        if (scan_pos < text.size() && !starts_with_skip_token(scan_pos)) {
+                            std::size_t after = scan_pos;
+                            if (is_word_codepoint(decode_utf8(text, after))) {
+                                continue;
+                            }
+                        }
+                    }
+                    best_rule_idx = rule_idx;
+                    best_matched_len = candidate_len;
+                    break;
                 }
             }
 
-            std::string token;
-            do {
-                token = make_glossary_token(next_id++);
-            } while (replacements.contains(token) || token_collides(token));
+            if (scan_pos >= text.size() || trie_[node].children.empty()) {
+                break;
+            }
+            const auto next_b = static_cast<unsigned char>(text[scan_pos]);
+            std::uint32_t next_fcp = 0;
+            if (next_b < 0x80) {
+                next_fcp = fold_ascii(next_b);
+                ++scan_pos;
+            } else {
+                next_fcp = fold_codepoint(decode_utf8(text, scan_pos));
+            }
+            node = find_child(trie_[node].children, next_fcp);
+        }
 
-            replacements.emplace(token, compiled.rule.target_term);
-            out.append(token);
-            i += matched_len;
-            matched = true;
-            break;
+        if (best_rule_idx == kNoRule) {
+            i = first_char_end;
+            continue;
         }
-        if (!matched) {
-            const std::size_t step = utf8_codepoint_width(text, i);
-            out.append(text.substr(i, step));
-            i += step;
+
+        if (out.empty()) {
+            out.reserve(text.size() + 32);
         }
+        if (i > copy_start) {
+            out.append(text.data() + copy_start, i - copy_start);
+        }
+
+        std::string token;
+        do {
+            token = make_glossary_token(next_id++);
+        } while (token_collides(token));
+
+        out.append(token);
+        replacements.emplace(std::move(token), rules_[best_rule_idx].rule.target_term);
+        i += best_matched_len;
+        copy_start = i;
     }
 
+    if (replacements.empty()) {
+        return MaskedText{std::string(text), {}};
+    }
+    if (copy_start < text.size()) {
+        out.append(text.data() + copy_start, text.size() - copy_start);
+    }
     return MaskedText{std::move(out), std::move(replacements)};
 }
 
@@ -372,33 +529,33 @@ Result<std::string> Glossary::restore_after_translation(
         return std::string(translated_text);
     }
 
-    constexpr std::string_view kPrefix = "__BREEZLY_GLOSSARY_";
-    constexpr std::string_view kSuffix = "__";
-
     std::string result;
     result.reserve(translated_text.size());
     std::unordered_set<std::string_view> seen_tokens;
     seen_tokens.reserve(replacements.size());
+    std::string lookup_buf;
+    lookup_buf.reserve(32);
 
     std::size_t pos = 0;
     while (pos < translated_text.size()) {
-        const std::size_t hit = translated_text.find(kPrefix, pos);
+        const std::size_t hit = translated_text.find(kGlossaryTokenPrefix, pos);
         if (hit == std::string_view::npos) {
             result.append(translated_text.substr(pos));
             break;
         }
         result.append(translated_text.substr(pos, hit - pos));
 
-        const std::size_t num_start = hit + kPrefix.size();
+        const std::size_t num_start = hit + kGlossaryTokenPrefix.size();
         std::size_t num_end = num_start;
         while (num_end < translated_text.size() && translated_text[num_end] >= '0' &&
                translated_text[num_end] <= '9') {
             ++num_end;
         }
-        if (num_end > num_start && translated_text.substr(num_end).starts_with(kSuffix)) {
-            const std::size_t token_end = num_end + kSuffix.size();
-            const std::string_view candidate = translated_text.substr(hit, token_end - hit);
-            const auto rep_it = replacements.find(std::string(candidate));
+        if (num_end > num_start &&
+            translated_text.substr(num_end).starts_with(kGlossaryTokenSuffix)) {
+            const std::size_t token_end = num_end + kGlossaryTokenSuffix.size();
+            lookup_buf.assign(translated_text.data() + hit, token_end - hit);
+            const auto rep_it = replacements.find(lookup_buf);
             if (rep_it != replacements.end()) {
                 if (!seen_tokens.insert(rep_it->first).second) {
                     return TranslationError{TranslationErrorCode::placeholder_corrupted,
