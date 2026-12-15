@@ -33,6 +33,7 @@ struct ModelPackageEntry {
     std::optional<std::size_t> workspace_memory_bytes;
     std::size_t max_concurrency = 1;
     std::optional<std::size_t> max_input_bytes;
+    std::filesystem::path base_dir;
 
     [[nodiscard]] ModelDescriptor to_descriptor() const;
     [[nodiscard]] bool supports(const LanguagePair& pair) const;

@@ -405,8 +405,9 @@ static void test_session_stream_cache_override(void) {
     CHECK(!r1.from_cache && ctx.calls == 1);
     bt_translation_result_free(&r1);
 
-    /* Create session stream with explicit use_cache = false override */
+    /* Create session stream with explicit override_use_cache = true, use_cache = false */
     bt_stream_options_t sopts = bt_stream_options_default();
+    sopts.override_use_cache = true;
     sopts.translation_options.use_cache = false;
     bt_stream_t* stream = NULL;
     CHECK(bt_session_create_stream(session, &sopts, &stream, &err) == BT_OK);
@@ -418,9 +419,58 @@ static void test_session_stream_cache_override(void) {
     bt_translation_result_list_free(&list);
     CHECK(bt_stream_finish(stream, NULL, &list, &err) == BT_OK);
     bt_translation_result_list_free(&list);
-
     bt_stream_destroy(stream);
     bt_session_destroy(session);
+
+    /* Session with use_cache = false: bt_stream_options_default() (override_use_cache = false)
+     * must INHERIT use_cache = false even when changing max_buffer_bytes (BRZ-28). */
+    sess_opts.use_cache = false;
+    bt_session_t* nocache_session = NULL;
+    CHECK(bt_session_create(translator, "en", "pl", &sess_opts, &nocache_session, &err) == BT_OK);
+
+    bt_stream_options_t inherit_opts = bt_stream_options_default();
+    inherit_opts.max_buffer_bytes = 2048;
+    CHECK(!inherit_opts.override_use_cache);
+    bt_stream_t* inherit_stream = NULL;
+    CHECK(bt_session_create_stream(nocache_session, &inherit_opts, &inherit_stream, &err) == BT_OK);
+    CHECK(bt_stream_push(inherit_stream, "Hello. ", 7, NULL, &list, &err) == BT_OK);
+    CHECK(list.count == 1 && !list.items[0].from_cache);
+    CHECK(ctx.calls == 3);
+    bt_translation_result_list_free(&list);
+    CHECK(bt_stream_finish(inherit_stream, NULL, &list, &err) == BT_OK);
+    bt_translation_result_list_free(&list);
+    bt_stream_destroy(inherit_stream);
+
+    /* Explicit override_use_cache = true, use_cache = true on no-cache session hits cache */
+    bt_stream_options_t enable_opts = bt_stream_options_default();
+    enable_opts.override_use_cache = true;
+    enable_opts.translation_options.use_cache = true;
+    bt_stream_t* enable_stream = NULL;
+    CHECK(bt_session_create_stream(nocache_session, &enable_opts, &enable_stream, &err) == BT_OK);
+    CHECK(bt_stream_push(enable_stream, "Hello. ", 7, NULL, &list, &err) == BT_OK);
+    CHECK(list.count == 1 && list.items[0].from_cache);
+    CHECK(ctx.calls == 3);
+    bt_translation_result_list_free(&list);
+    CHECK(bt_stream_finish(enable_stream, NULL, &list, &err) == BT_OK);
+    bt_translation_result_list_free(&list);
+    bt_stream_destroy(enable_stream);
+    bt_session_destroy(nocache_session);
+
+    /* C ABI match_whole_word via bt_glossary_add_rule_ex() combined with HTML placeholders */
+    bt_glossary_t* wg = NULL;
+    CHECK(bt_glossary_create("en", "pl", &wg, &err) == BT_OK);
+    CHECK(bt_glossary_add_rule_ex(wg, "HP", "PŻ", true, true, &err) == BT_OK);
+    bt_translation_options_t wg_opts = bt_translation_options_default();
+    wg_opts.glossary = wg;
+    wg_opts.placeholder_protection.enabled = true;
+    wg_opts.use_cache = false;
+    const char* wg_in = "PHP <b>HP</b>";
+    bt_translation_result_t wg_res = {0};
+    CHECK(bt_translator_translate(translator, wg_in, strlen(wg_in), "en", "pl", &wg_opts, NULL,
+                                  &wg_res, &err) == BT_OK);
+    CHECK(strcmp(wg_res.text, "TR:PHP <b>PŻ</b>") == 0);
+    bt_translation_result_free(&wg_res);
+    bt_glossary_destroy(wg);
     bt_translator_destroy(translator);
     bt_cache_destroy(cache);
 }

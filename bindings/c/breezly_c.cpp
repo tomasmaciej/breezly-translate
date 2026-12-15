@@ -384,6 +384,7 @@ bt_stream_options_t bt_stream_options_default(void) {
     return bt_stream_options_t{
         opts.max_buffer_bytes,
         bt_translation_options_default(),
+        false,
     };
 }
 
@@ -563,15 +564,16 @@ bt_status_t bt_glossary_create(const char* source_lang, const char* target_lang,
     }
 }
 
-bt_status_t bt_glossary_add_rule(bt_glossary_t* glossary, const char* source_term,
-                                 const char* target_term, bool case_sensitive,
-                                 bt_error_t* out_error) {
+bt_status_t bt_glossary_add_rule_ex(bt_glossary_t* glossary, const char* source_term,
+                                    const char* target_term, bool case_sensitive,
+                                    bool match_whole_word, bt_error_t* out_error) {
     init_error_if_present(out_error);
     if (!glossary || !source_term || !target_term) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT, "Null glossary or term pointer");
     }
     try {
-        auto res = glossary->impl->add_rule(source_term, target_term, case_sensitive);
+        auto res =
+            glossary->impl->add_rule(source_term, target_term, case_sensitive, match_whole_word);
         if (!res) {
             return set_error(out_error, res.error());
         }
@@ -581,6 +583,13 @@ bt_status_t bt_glossary_add_rule(bt_glossary_t* glossary, const char* source_ter
     } catch (...) {
         return set_error(out_error, BT_ERR_INTERNAL_ERROR, "Unexpected error adding glossary rule");
     }
+}
+
+bt_status_t bt_glossary_add_rule(bt_glossary_t* glossary, const char* source_term,
+                                 const char* target_term, bool case_sensitive,
+                                 bt_error_t* out_error) {
+    return bt_glossary_add_rule_ex(glossary, source_term, target_term, case_sensitive, false,
+                                   out_error);
 }
 
 size_t bt_glossary_size(const bt_glossary_t* glossary) {
@@ -794,7 +803,9 @@ bt_status_t bt_session_create_stream(const bt_session_t* session,
         if (options) {
             cpp_opts.max_buffer_bytes = options->max_buffer_bytes;
             cpp_opts.translation_options = convert_options(&options->translation_options);
-            cpp_opts.use_cache_override = options->translation_options.use_cache;
+            if (options->override_use_cache) {
+                cpp_opts.use_cache_override = options->translation_options.use_cache;
+            }
         }
         auto res = session->impl.create_stream(std::move(cpp_opts));
         if (!res) {

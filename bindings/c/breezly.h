@@ -105,6 +105,9 @@ typedef struct bt_translation_options {
 typedef struct bt_stream_options {
     size_t max_buffer_bytes;
     bt_translation_options_t translation_options;
+    /* When used with bt_session_create_stream(), controls whether translation_options.use_cache
+     * overrides the session's use_cache setting. Default is false (inherit session setting). */
+    bool override_use_cache;
 } bt_stream_options_t;
 
 typedef struct bt_translation_result {
@@ -141,9 +144,9 @@ typedef bool (*bt_engine_supports_fn)(void* user_data, const char* source_lang,
  * Thread safety:
  * - supports() and translate() callbacks may be invoked concurrently if the translator or session
  *   is used from multiple threads.
- * - bt_glossary_t handles must not be mutated via bt_glossary_add_rule() concurrently with
- *   bt_translator_translate(), bt_session_create(), or bt_stream_create(). Sessions and streams
- *   snapshot glossary rules upon creation. */
+ * - bt_glossary_t handles must not be mutated via bt_glossary_add_rule() or
+ *   bt_glossary_add_rule_ex() concurrently with bt_translator_translate(), bt_session_create(),
+ *   or bt_stream_create(). Sessions and streams snapshot glossary rules upon creation. */
 typedef bt_status_t (*bt_engine_translate_fn)(void* user_data, const char* text, size_t text_len,
                                               const char* source_lang, const char* target_lang,
                                               char* out_buffer, size_t out_capacity,
@@ -197,6 +200,9 @@ BT_API bt_status_t bt_glossary_create(const char* source_lang, const char* targe
 BT_API bt_status_t bt_glossary_add_rule(bt_glossary_t* glossary, const char* source_term,
                                         const char* target_term, bool case_sensitive,
                                         bt_error_t* out_error);
+BT_API bt_status_t bt_glossary_add_rule_ex(bt_glossary_t* glossary, const char* source_term,
+                                           const char* target_term, bool case_sensitive,
+                                           bool match_whole_word, bt_error_t* out_error);
 BT_API size_t bt_glossary_size(const bt_glossary_t* glossary);
 BT_API void bt_glossary_destroy(bt_glossary_t* glossary);
 

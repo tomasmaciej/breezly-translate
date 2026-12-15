@@ -169,7 +169,8 @@ if(BUILD_TESTING)
     foreach(test_name IN ITEMS pipeline_placeholder_protection pipeline_glossary
             pipeline_combined_no_token_collision stream_with_options
             session_lifecycle_and_reload session_concurrency
-            session_cache_inheritance_and_limits cross_stage_placeholder_glossary_collision)
+            session_cache_inheritance_and_limits cross_stage_placeholder_glossary_collision
+            whole_word_glossary_adjacent_to_placeholders)
         add_test(NAME breezly_pipeline_${test_name} COMMAND breezly_pipeline_tests ${test_name})
         set_tests_properties(breezly_pipeline_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -203,7 +204,8 @@ if(BUILD_TESTING)
                 bergamot_errors_and_cancellation mlkit_offline_and_download_policy
                 mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection
                 mlkit_custom_id_and_manifest_hardening mlkit_statuses_and_manifest_dups
-                manifest_trailing_slash_dot_and_cwd concurrent_load_cancellation_no_deadlock)
+                manifest_trailing_slash_dot_and_cwd concurrent_load_cancellation_no_deadlock
+                manifest_symlink_escape_rejected)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()

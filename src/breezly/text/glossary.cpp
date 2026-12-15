@@ -282,19 +282,30 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
     std::unordered_map<std::string, std::string> replacements;
     std::size_t next_id = 0;
 
-    std::size_t i = 0;
-    while (i < text.size()) {
-        bool skipped = false;
+    const auto starts_with_skip_token = [&](std::size_t pos) noexcept -> bool {
         for (const auto& skip : skip_tokens) {
-            if (!skip.empty() && i + skip.size() <= text.size() &&
-                text.substr(i, skip.size()) == skip) {
-                out.append(skip);
-                i += skip.size();
-                skipped = true;
-                break;
+            if (!skip.empty() && pos + skip.size() <= text.size() &&
+                text.substr(pos, skip.size()) == skip) {
+                return true;
             }
         }
-        if (skipped) {
+        return false;
+    };
+
+    std::size_t i = 0;
+    std::size_t last_skip_end = std::string_view::npos;
+    while (i < text.size()) {
+        std::size_t best_skip_len = 0;
+        for (const auto& skip : skip_tokens) {
+            if (skip.size() > best_skip_len && i + skip.size() <= text.size() &&
+                text.substr(i, skip.size()) == skip) {
+                best_skip_len = skip.size();
+            }
+        }
+        if (best_skip_len > 0) {
+            out.append(text.substr(i, best_skip_len));
+            i += best_skip_len;
+            last_skip_end = i;
             continue;
         }
 
@@ -314,11 +325,15 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
                 continue;
             }
             if (compiled.rule.match_whole_word) {
-                if (i > 0 && is_word_codepoint(decode_utf8_prev(text, i))) {
+                // Treat boundaries adjacent to opaque skip_tokens (e.g. HTML tags or placeholders
+                // such as __BREEZLY_PH_0__) as word boundaries even though tokens use '_'.
+                const bool left_is_skip = (i == last_skip_end);
+                if (!left_is_skip && i > 0 && is_word_codepoint(decode_utf8_prev(text, i))) {
                     continue;
                 }
-                if (i + matched_len < text.size()) {
-                    std::size_t after = i + matched_len;
+                const std::size_t after_pos = i + matched_len;
+                if (after_pos < text.size() && !starts_with_skip_token(after_pos)) {
+                    std::size_t after = after_pos;
                     if (is_word_codepoint(decode_utf8(text, after))) {
                         continue;
                     }

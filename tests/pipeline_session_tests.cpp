@@ -312,6 +312,38 @@ void cross_stage_placeholder_glossary_collision() {
     CHECK(res.value().text == "Hello {user} with __BREEZLY_PH_0__");
 }
 
+void whole_word_glossary_adjacent_to_placeholders() {
+    auto engine = std::make_shared<MockEngine>();
+    auto glossary = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
+    CHECK(glossary->add_rule("Mana", "ManaPL", true, true));
+    CHECK(glossary->add_rule("HP", "PŻ", true, true));
+
+    TranslationOptions opts;
+    opts.glossary = glossary;
+    opts.placeholder_protection = PlaceholderProtectionOptions{};
+
+    Translator translator(engine);
+
+    const auto r1 = translator.translate({"<b>Mana</b> and <span>HP</span>", {"en", "pl"}, opts});
+    CHECK(r1 && r1.value().text == "<b>ManaPL</b> and <span>PŻ</span>");
+
+    const auto r2 = translator.translate({"{count}HP and {hero}Mana", {"en", "pl"}, opts});
+    CHECK(r2 && r2.value().text == "{count}PŻ and {hero}ManaPL");
+
+    // Partial words adjacent to HTML/placeholders must still NOT be matched
+    const auto r3 =
+        translator.translate({"<b>Manager</b> and <span>PHP</span> {x}HPx", {"en", "pl"}, opts});
+    CHECK(r3 && r3.value().text == "<b>Manager</b> and <span>PHP</span> {x}HPx");
+
+    // Prefix skip_tokens passed directly must match longest token first (order-independent)
+    const std::vector<std::string> prefix_skips = {"__T", "__T_1__"};
+    auto m_pref = glossary->apply_before_translation("__T_1__HP", prefix_skips);
+    CHECK(m_pref);
+    auto r_pref =
+        glossary->restore_after_translation(m_pref.value().text, m_pref.value().replacements);
+    CHECK(r_pref && r_pref.value() == "__T_1__PŻ");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -324,6 +356,8 @@ int main(int argc, char** argv) {
         {"session_concurrency", session_concurrency},
         {"session_cache_inheritance_and_limits", session_cache_inheritance_and_limits},
         {"cross_stage_placeholder_glossary_collision", cross_stage_placeholder_glossary_collision},
+        {"whole_word_glossary_adjacent_to_placeholders",
+         whole_word_glossary_adjacent_to_placeholders},
     };
     if (argc != 2) {
         return 2;

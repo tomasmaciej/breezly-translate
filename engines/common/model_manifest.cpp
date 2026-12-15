@@ -77,7 +77,7 @@ bool is_within_base_dir(const std::filesystem::path& base_dir,
     const std::filesystem::path norm_base = strip_trailing_empty(base_dir);
     const std::filesystem::path norm_cand = strip_trailing_empty(candidate);
     const std::filesystem::path rel = norm_cand.lexically_relative(norm_base);
-    if (rel.empty()) {
+    if (rel.empty() || rel == ".") {
         return false;
     }
     const auto first = *rel.begin();
@@ -223,6 +223,7 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                 }
                 ModelPackageEntry next;
                 next.model_id = std::string(section.substr(kPrefix.size()));
+                next.base_dir = base_dir;
                 current = std::move(next);
             } else {
                 if (!current) {
@@ -382,8 +383,13 @@ Result<ModelManifest> ModelManifest::load_from_file(const std::filesystem::path&
                                 "I/O error while reading model manifest file",
                                 {}};
     }
+    std::error_code abs_ec;
+    const std::filesystem::path abs_manifest = std::filesystem::absolute(manifest_path, abs_ec);
     const std::filesystem::path base_dir =
-        manifest_path.has_parent_path() ? manifest_path.parent_path() : std::filesystem::path(".");
+        (!abs_ec && abs_manifest.has_parent_path())
+            ? abs_manifest.parent_path()
+            : (manifest_path.has_parent_path() ? manifest_path.parent_path()
+                                               : std::filesystem::path("."));
     return parse(content, base_dir);
 }
 
@@ -426,6 +432,16 @@ std::vector<LanguagePair> ModelManifest::supported_pairs(std::string_view engine
 
 Result<std::monostate> ModelManifest::validate_artifacts_exist(const ModelPackageEntry& entry,
                                                                ArtifactValidationOptions options) {
+    std::filesystem::path canonical_base;
+    if (!entry.base_dir.empty()) {
+        std::error_code base_ec;
+        canonical_base = std::filesystem::weakly_canonical(entry.base_dir, base_ec);
+        if (base_ec) {
+            return TranslationError{TranslationErrorCode::model_not_found,
+                                    "Manifest base directory is inaccessible", entry.engine_id};
+        }
+    }
+
     auto check_file = [&](const std::filesystem::path& p,
                           const char* label) -> Result<std::monostate> {
         if (p.empty()) {
@@ -434,6 +450,14 @@ Result<std::monostate> ModelManifest::validate_artifacts_exist(const ModelPackag
         std::error_code ec;
         if (!std::filesystem::is_regular_file(p, ec) || ec) {
             return TranslationError{TranslationErrorCode::model_not_found, label, entry.engine_id};
+        }
+        if (!canonical_base.empty()) {
+            const std::filesystem::path canonical_p = std::filesystem::weakly_canonical(p, ec);
+            if (ec || !is_within_base_dir(canonical_base, canonical_p)) {
+                return TranslationError{TranslationErrorCode::invalid_argument,
+                                        "Model artifact resolves outside manifest base directory",
+                                        entry.engine_id};
+            }
         }
         return std::monostate{};
     };

@@ -640,6 +640,90 @@ void concurrent_load_cancellation_no_deadlock() {
     CHECK(t_c.get());
 }
 
+void manifest_symlink_escape_rejected() {
+    // Reject "." as an artifact path at parse time
+    expect_error(
+        ModelManifest::parse(
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = .\nvocab = v.spm\n",
+            "/tmp/models"),
+        TranslationErrorCode::invalid_argument);
+
+    // Symlink inside manifest base_dir pointing outside base_dir must be rejected on validation
+    TempDir outer("manifest_sym_outer");
+    const auto secret = outer.write_file("secret.bin", "topsecret");
+    TempDir bundle("manifest_sym_bundle");
+    bundle.write_file("en-pl/vocab.spm", "vocab");
+    std::filesystem::create_directories(bundle.path / "en-pl");
+    std::error_code sym_ec;
+    std::filesystem::create_symlink(secret, bundle.path / "en-pl/model.bin", sym_ec);
+    if (!sym_ec) {
+        const auto mpath =
+            bundle.write_file("manifest.ini",
+                              "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                              "model = en-pl/model.bin\nvocab = en-pl/vocab.spm\n");
+        auto loaded = ModelManifest::load_from_file(mpath);
+        CHECK(loaded);
+        const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
+        CHECK(entry != nullptr);
+        expect_error(ModelManifest::validate_artifacts_exist(*entry),
+                     TranslationErrorCode::invalid_argument);
+    }
+
+    // Valid internal symlink inside base_dir must succeed, and directory symlink escape must fail.
+    TempDir bundle2("manifest_sym_internal");
+    const auto real_model = bundle2.write_file("real/model.bin", "weights");
+    bundle2.write_file("real/vocab.spm", "vocab");
+    std::filesystem::create_directories(bundle2.path / "links");
+    std::error_code sym_ec2;
+    std::filesystem::create_symlink(real_model, bundle2.path / "links/m.bin", sym_ec2);
+    if (!sym_ec2) {
+        const auto mpath =
+            bundle2.write_file("manifest.ini",
+                               "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                               "model = links/m.bin\nvocab = real/vocab.spm\n");
+        auto loaded = ModelManifest::load_from_file(mpath);
+        CHECK(loaded);
+        const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
+        CHECK(entry != nullptr && ModelManifest::validate_artifacts_exist(*entry));
+    }
+
+    std::error_code sym_ec3;
+    std::filesystem::create_symlink(outer.path, bundle2.path / "escape_dir", sym_ec3);
+    if (!sym_ec3) {
+        const auto mpath =
+            bundle2.write_file("dir_escape.ini",
+                               "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                               "model = escape_dir/secret.bin\nvocab = real/vocab.spm\n");
+        auto loaded = ModelManifest::load_from_file(mpath);
+        CHECK(loaded);
+        const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
+        CHECK(entry != nullptr);
+        expect_error(ModelManifest::validate_artifacts_exist(*entry),
+                     TranslationErrorCode::invalid_argument);
+    }
+
+    // Bare filename loaded from CWD must remain valid even after process changes CWD.
+    struct CwdRestorer {
+        std::filesystem::path prev = std::filesystem::current_path();
+        ~CwdRestorer() {
+            std::error_code ec;
+            std::filesystem::current_path(prev, ec);
+        }
+    };
+    {
+        CwdRestorer restore_cwd;
+        bundle2.write_file("cwd_rel.ini",
+                           "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                           "model = real/model.bin\nvocab = real/vocab.spm\n");
+        std::filesystem::current_path(bundle2.path);
+        auto loaded = ModelManifest::load_from_file("cwd_rel.ini");
+        CHECK(loaded);
+        std::filesystem::current_path(outer.path);
+        const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
+        CHECK(entry != nullptr && ModelManifest::validate_artifacts_exist(*entry));
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -654,6 +738,7 @@ int main(int argc, char** argv) {
         {"mlkit_statuses_and_manifest_dups", mlkit_statuses_and_manifest_dups},
         {"manifest_trailing_slash_dot_and_cwd", manifest_trailing_slash_dot_and_cwd},
         {"concurrent_load_cancellation_no_deadlock", concurrent_load_cancellation_no_deadlock},
+        {"manifest_symlink_escape_rejected", manifest_symlink_escape_rejected},
     };
     if (argc != 2) {
         return 2;
