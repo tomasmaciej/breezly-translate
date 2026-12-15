@@ -8,6 +8,7 @@ option(BREEZLY_ENABLE_TSAN "Enable ThreadSanitizer (GCC/Clang)" OFF)
 option(BREEZLY_BUILD_C_API "Build C ABI bindings" ON)
 option(BREEZLY_BUILD_BERGAMOT_ENGINE "Build Mozilla Bergamot engine adapter" ON)
 option(BREEZLY_BUILD_MLKIT_ENGINE "Build Google ML Kit engine adapter" ON)
+option(BREEZLY_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 set(BREEZLY_BERGAMOT_SDK_DIR "" CACHE PATH "Optional path to Mozilla bergamot-translator SDK")
 
 find_package(Threads REQUIRED)
@@ -226,6 +227,17 @@ if(BUILD_TESTING)
     endif()
 endif()
 
+
+if(BREEZLY_BUILD_BENCHMARKS)
+    if(NOT BREEZLY_BUILD_C_API)
+        message(FATAL_ERROR "BREEZLY_BUILD_BENCHMARKS requires BREEZLY_BUILD_C_API=ON")
+    endif()
+    add_executable(breezly_benchmarks benchmarks/breezly_benchmarks.cpp)
+    target_include_directories(breezly_benchmarks PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_link_libraries(breezly_benchmarks PRIVATE Breezly::Core Breezly::C)
+    breezly_warnings(breezly_benchmarks)
+endif()
+
 # Explicit developer targets: normal builds never modify source files.
 if(PROJECT_IS_TOP_LEVEL)
     find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format clang-format-22 clang-format-21 clang-format-20 clang-format-19 clang-format-18 clang-format-17 clang-format-16)
@@ -236,6 +248,7 @@ if(PROJECT_IS_TOP_LEVEL)
         "${PROJECT_SOURCE_DIR}/engines/*.cpp" "${PROJECT_SOURCE_DIR}/engines/*.c"
         "${PROJECT_SOURCE_DIR}/bindings/*.hpp" "${PROJECT_SOURCE_DIR}/bindings/*.h"
         "${PROJECT_SOURCE_DIR}/bindings/*.cpp" "${PROJECT_SOURCE_DIR}/bindings/*.c"
+        "${PROJECT_SOURCE_DIR}/benchmarks/*.hpp" "${PROJECT_SOURCE_DIR}/benchmarks/*.cpp"
         "${PROJECT_SOURCE_DIR}/tests/*.hpp" "${PROJECT_SOURCE_DIR}/tests/*.h"
         "${PROJECT_SOURCE_DIR}/tests/*.cpp" "${PROJECT_SOURCE_DIR}/tests/*.c")
     if(CLANG_FORMAT_EXECUTABLE)

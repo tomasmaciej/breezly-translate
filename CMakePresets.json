@@ -25,13 +25,20 @@
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/tsan",
       "cacheVariables": { "BREEZLY_ENABLE_TSAN": "ON" }
+    },
+    {
+      "name": "benchmarks",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/benchmarks",
+      "cacheVariables": { "BREEZLY_BUILD_BENCHMARKS": "ON", "BUILD_TESTING": "OFF" }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
     { "name": "sanitizers", "configurePreset": "sanitizers" },
-    { "name": "tsan", "configurePreset": "tsan" }
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "benchmarks", "configurePreset": "benchmarks" }
   ],
   "testPresets": [
     { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
