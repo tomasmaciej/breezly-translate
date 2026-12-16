@@ -59,7 +59,9 @@ typedef struct bt_error {
     char* engine_id;
 } bt_error_t;
 
+/* clang-format off */
 #define BT_ERROR_INIT {BT_OK, NULL, NULL}
+/* clang-format on */
 
 typedef struct bt_engine bt_engine_t;
 typedef struct bt_glossary bt_glossary_t;
