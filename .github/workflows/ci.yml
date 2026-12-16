@@ -23,7 +23,7 @@ jobs:
     name: Format & Script Checks
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install tools
         run: |
@@ -81,7 +81,7 @@ jobs:
             run_example: true
             disable_aslr: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install build tools
         run: |
@@ -120,9 +120,9 @@ jobs:
 
   macos:
     name: macOS (AppleClang Release)
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         run: |
@@ -145,7 +145,7 @@ jobs:
     name: Windows (MSVC Release)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Configure
         run: |
@@ -168,7 +168,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_bergamot_native }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Bergamot build prerequisites
         run: |
