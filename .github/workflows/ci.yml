@@ -1,0 +1,191 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      run_bergamot_native:
+        description: "Also build & test optional native Mozilla Bergamot SDK (~10 min)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/master' }}
+
+jobs:
+  lint-and-format:
+    name: Format & Script Checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-format ninja-build
+
+      - name: Check bash script syntax
+        run: bash -n scripts/setup_bergamot.sh
+
+      - name: Check C/C++ formatting
+        run: |
+          cmake -B build/format -G Ninja -DBUILD_TESTING=OFF
+          cmake --build build/format --target format-check
+
+  linux:
+    name: Linux (${{ matrix.label }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: GCC Debug + Examples + Benchmarks + JNI
+            cc: gcc
+            cxx: g++
+            build_type: Debug
+            extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON -DBREEZLY_BUILD_BENCHMARKS=ON -DBREEZLY_MLKIT_ANDROID_JNI=ON"
+            run_example: true
+            disable_aslr: false
+          - label: GCC Release + Examples
+            cc: gcc
+            cxx: g++
+            build_type: Release
+            extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON"
+            run_example: true
+            disable_aslr: false
+          - label: Clang Release + Examples
+            cc: clang
+            cxx: clang++
+            build_type: Release
+            extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON"
+            run_example: true
+            disable_aslr: false
+          - label: GCC ASan+UBSan
+            cc: gcc
+            cxx: g++
+            build_type: Debug
+            extra_flags: "-DBREEZLY_ENABLE_SANITIZERS=ON -DBREEZLY_BUILD_EXAMPLES=ON"
+            run_example: true
+            disable_aslr: false
+          - label: Clang TSan
+            cc: clang
+            cxx: clang++
+            build_type: Debug
+            extra_flags: "-DBREEZLY_ENABLE_TSAN=ON -DBREEZLY_BUILD_EXAMPLES=ON"
+            run_example: true
+            disable_aslr: true
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build clang
+
+      - name: Configure
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DBUILD_TESTING=ON \
+            ${{ matrix.extra_flags }}
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: |
+          if [ "${{ matrix.disable_aslr }}" = "true" ]; then
+            setarch "$(uname -m)" -R ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+          else
+            ctest --test-dir build --output-on-failure --parallel "$(nproc)"
+          fi
+
+      - name: Run budgeted provider example
+        if: ${{ matrix.run_example }}
+        run: |
+          if [ "${{ matrix.disable_aslr }}" = "true" ]; then
+            setarch "$(uname -m)" -R ./build/breezly_budgeted_provider_example
+          else
+            ./build/breezly_budgeted_provider_example
+          fi
+
+  macos:
+    name: macOS (AppleClang Release)
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON \
+            -DBREEZLY_BUILD_EXAMPLES=ON \
+            -DBREEZLY_BUILD_BENCHMARKS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel
+
+      - name: Run budgeted provider example
+        run: ./build/breezly_budgeted_provider_example
+
+  windows:
+    name: Windows (MSVC Release)
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure
+        run: |
+          cmake -B build `
+            -DBUILD_TESTING=ON `
+            -DBREEZLY_BUILD_EXAMPLES=ON `
+            -DBREEZLY_BUILD_BENCHMARKS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --parallel
+
+      - name: Run budgeted provider example
+        run: .\build\Release\breezly_budgeted_provider_example.exe
+
+  bergamot-native:
+    name: Linux Native Bergamot SDK (manual)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_bergamot_native }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bergamot build prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build libpcre2-dev libopenblas-dev
+
+      - name: Clone Mozilla Bergamot SDK
+        run: ./scripts/setup_bergamot.sh --sdk
+
+      - name: Configure
+        run: cmake --preset bergamot-native
+
+      - name: Build
+        run: cmake --build --preset bergamot-native --parallel
+
+      - name: Verify BLAS linkage & run tests
+        run: |
+          ldd build/bergamot-native/breezly_bergamot_cli | grep -iE "blas|mkl"
+          ctest --preset bergamot-native --output-on-failure --parallel "$(nproc)"
