@@ -8,6 +8,12 @@ option(BREEZLY_ENABLE_TSAN "Enable ThreadSanitizer (GCC/Clang)" OFF)
 option(BREEZLY_BUILD_C_API "Build C ABI bindings" ON)
 option(BREEZLY_BUILD_BERGAMOT_ENGINE "Build Mozilla Bergamot engine adapter" ON)
 option(BREEZLY_BUILD_MLKIT_ENGINE "Build Google ML Kit engine adapter" ON)
+if(ANDROID)
+    option(BREEZLY_MLKIT_ANDROID_JNI "Build Android JNI bridge for Google ML Kit" ON)
+else()
+    option(BREEZLY_MLKIT_ANDROID_JNI "Build Android JNI bridge for Google ML Kit" OFF)
+endif()
+option(BREEZLY_MLKIT_IOS_OBJCXX "Build iOS Objective-C++ bridge for Google ML Kit (requires MLKitTranslate SDK)" OFF)
 option(BREEZLY_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
 option(BREEZLY_BUILD_EXAMPLES "Build example CLI tools" OFF)
 set(BREEZLY_BERGAMOT_SDK_DIR "" CACHE PATH "Optional path to Mozilla bergamot-translator SDK")
@@ -188,6 +194,38 @@ if(BREEZLY_BUILD_MLKIT_ENGINE)
     target_link_libraries(breezly_mlkit PUBLIC Breezly::EngineCommon)
     set_target_properties(breezly_mlkit PROPERTIES POSITION_INDEPENDENT_CODE ON)
     breezly_warnings(breezly_mlkit)
+    if(BREEZLY_MLKIT_ANDROID_JNI)
+        if(NOT ANDROID)
+            find_package(JNI REQUIRED)
+            target_include_directories(breezly_mlkit PUBLIC ${JNI_INCLUDE_DIRS})
+        endif()
+        target_sources(breezly_mlkit PRIVATE
+            engines/mlkit/platforms/android/mlkit_android_jni_bridge.cpp
+        )
+        target_compile_definitions(breezly_mlkit PUBLIC BREEZLY_HAS_MLKIT_ANDROID_JNI=1)
+        message(STATUS "Breezly::MlKit Android JNI bridge enabled")
+    endif()
+    if(BREEZLY_MLKIT_IOS_OBJCXX)
+        if(NOT APPLE)
+            message(FATAL_ERROR "BREEZLY_MLKIT_IOS_OBJCXX requires an Apple iOS toolchain")
+        endif()
+        enable_language(OBJCXX)
+        target_sources(breezly_mlkit PRIVATE
+            engines/mlkit/platforms/ios/mlkit_ios_bridge.mm
+        )
+        set_target_properties(breezly_mlkit PROPERTIES
+            OBJCXX_STANDARD 20
+            OBJCXX_STANDARD_REQUIRED ON
+            OBJCXX_EXTENSIONS OFF
+        )
+        set_source_files_properties(
+            engines/mlkit/platforms/ios/mlkit_ios_bridge.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc"
+        )
+        target_link_libraries(breezly_mlkit PRIVATE "-framework Foundation")
+        target_compile_definitions(breezly_mlkit PUBLIC BREEZLY_HAS_MLKIT_IOS_BRIDGE=1)
+        message(STATUS "Breezly::MlKit iOS Objective-C++ bridge enabled")
+    endif()
 endif()
 
 if(BREEZLY_BUILD_C_API)
@@ -286,7 +324,8 @@ if(BUILD_TESTING)
                 mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection
                 mlkit_custom_id_and_manifest_hardening mlkit_statuses_and_manifest_dups
                 manifest_trailing_slash_dot_and_cwd concurrent_load_cancellation_no_deadlock
-                manifest_symlink_escape_rejected bergamot_config_builder_and_native_flag)
+                manifest_symlink_escape_rejected bergamot_config_builder_and_native_flag
+                mlkit_c_bridge_utf8_and_error_paths)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()

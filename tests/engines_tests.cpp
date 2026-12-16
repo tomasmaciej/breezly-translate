@@ -1,19 +1,19 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
 #include <cstring>
+#include <limits>
 #include <filesystem>
 #include <fstream>
-#include <future>
 #include <iostream>
-#include <limits>
 #include <memory>
-#include <mutex>
 #include <stdexcept>
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -46,10 +46,11 @@ struct TempDir {
     std::filesystem::path path;
     explicit TempDir(std::string_view suffix) {
         static std::atomic<int> counter{0};
-        const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+        const auto stamp =
+            std::chrono::steady_clock::now().time_since_epoch().count();
         path = std::filesystem::temp_directory_path() /
-               ("breezly_engines_test_" + std::string(suffix) + "_" + std::to_string(stamp) + "_" +
-                std::to_string(counter.fetch_add(1)));
+               ("breezly_engines_test_" + std::string(suffix) + "_" + std::to_string(stamp) +
+                "_" + std::to_string(counter.fetch_add(1)));
         std::filesystem::remove_all(path);
         std::filesystem::create_directories(path);
     }
@@ -67,9 +68,11 @@ struct TempDir {
 };
 
 class FakeBergamotSession final : public IBergamotModelSession {
-   public:
+public:
     FakeBergamotSession(std::string model_id, std::atomic<int>& calls, bool throw_on_translate)
-        : model_id_(std::move(model_id)), calls_(calls), throw_on_translate_(throw_on_translate) {}
+        : model_id_(std::move(model_id)),
+          calls_(calls),
+          throw_on_translate_(throw_on_translate) {}
 
     Result<std::string> translate(const LanguagePair& pair, std::string_view text,
                                   std::stop_token stop) override {
@@ -84,14 +87,14 @@ class FakeBergamotSession final : public IBergamotModelSession {
                std::string(text);
     }
 
-   private:
+private:
     std::string model_id_;
     std::atomic<int>& calls_;
     bool throw_on_translate_;
 };
 
 class FakeBergamotRuntime final : public IBergamotRuntime {
-   public:
+public:
     std::atomic<int> loads{0};
     std::atomic<int> calls{0};
     bool throw_on_load = false;
@@ -99,9 +102,7 @@ class FakeBergamotRuntime final : public IBergamotRuntime {
     std::filesystem::path last_model_file;
     std::size_t last_workspace_mb = 0;
 
-    bool is_available() const noexcept override {
-        return true;
-    }
+    bool is_available() const noexcept override { return true; }
 
     Result<std::unique_ptr<IBergamotModelSession>> load_session(
         const ModelPackageEntry& package, const BergamotRuntimeConfig& runtime_config,
@@ -121,7 +122,7 @@ class FakeBergamotRuntime final : public IBergamotRuntime {
 };
 
 class FakeMlKitBridge final : public IMlKitPlatformBridge {
-   public:
+public:
     std::unordered_set<std::string> supported{"en", "pl", "de"};
     std::unordered_set<std::string> downloaded;
     std::atomic<int> download_calls{0};
@@ -129,9 +130,7 @@ class FakeMlKitBridge final : public IMlKitPlatformBridge {
     MlKitDownloadPolicy last_policy = MlKitDownloadPolicy::require_downloaded;
     bool fail_download = false;
 
-    static std::string key(const LanguagePair& pair) {
-        return pair.source + "->" + pair.target;
-    }
+    static std::string key(const LanguagePair& pair) { return pair.source + "->" + pair.target; }
 
     bool supports_language(std::string_view code) const override {
         return supported.contains(std::string(code));
@@ -440,8 +439,8 @@ void mlkit_c_bridge_and_cancellation() {
     CHECK(ctx.destroyed == 1);
 }
 
-int c_mlkit_overflow_translate(void*, const char*, const char*, const char*, size_t, char*, size_t,
-                               size_t* out_written) {
+int c_mlkit_overflow_translate(void*, const char*, const char*, const char*, size_t, char*,
+                               size_t, size_t* out_written) {
     *out_written = std::numeric_limits<size_t>::max();
     return -2;
 }
@@ -503,8 +502,9 @@ void mlkit_custom_id_and_manifest_hardening() {
 void mlkit_statuses_and_manifest_dups() {
     // Manifest duplicate model ID + version rejected
     expect_error(
-        ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                             "[model.m]\nengine = bergamot\nversion = 1\npairs = pl->en\n"),
+        ModelManifest::parse(
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = pl->en\n"),
         TranslationErrorCode::invalid_argument);
 
     // ML Kit C bridge returning downloading (2) and unavailable (3) statuses
@@ -531,14 +531,11 @@ void mlkit_statuses_and_manifest_dups() {
 
 void manifest_trailing_slash_dot_and_cwd() {
     const std::string valid_manifest =
-        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = en-pl/model.bin\nvocab "
-        "= en-pl/vocab.spm\n";
+        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = en-pl/model.bin\nvocab = en-pl/vocab.spm\n";
     const std::string escape_manifest =
-        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = ../escape.bin\nvocab = "
-        "en-pl/vocab.spm\n";
+        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = ../escape.bin\nvocab = en-pl/vocab.spm\n";
     const std::string abs_manifest =
-        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = /etc/passwd\nvocab = "
-        "en-pl/vocab.spm\n";
+        "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nmodel = /etc/passwd\nvocab = en-pl/vocab.spm\n";
 
     // Trailing slash base_dir must accept valid relative paths and reject traversal
     CHECK(ModelManifest::parse(valid_manifest, "/tmp/models/"));
@@ -581,20 +578,18 @@ void concurrent_load_cancellation_no_deadlock() {
     // Regression for BRZ-22 / AUD2-002: when Thread A finishes loading and Thread B is cancelled
     // simultaneously, Thread C waiting on load_cv_ must wake up and succeed without deadlocking.
     class BlockingRuntime final : public IBergamotRuntime {
-       public:
+    public:
         std::mutex m;
         std::condition_variable cv;
         bool in_first_load = false;
         bool release_first_load = false;
         std::atomic<int> load_count{0};
 
-        bool is_available() const noexcept override {
-            return true;
-        }
+        bool is_available() const noexcept override { return true; }
 
-        Result<std::unique_ptr<IBergamotModelSession>> load_session(const ModelPackageEntry& pkg,
-                                                                    const BergamotRuntimeConfig&,
-                                                                    std::stop_token stop) override {
+        Result<std::unique_ptr<IBergamotModelSession>> load_session(
+            const ModelPackageEntry& pkg, const BergamotRuntimeConfig&,
+            std::stop_token stop) override {
             const int n = load_count.fetch_add(1);
             if (n == 0) {
                 std::unique_lock lk(m);
@@ -609,7 +604,7 @@ void concurrent_load_cancellation_no_deadlock() {
                 std::make_unique<FakeBergamotSession>(pkg.model_id, dummy_calls_, false));
         }
 
-       private:
+    private:
         std::atomic<int> dummy_calls_{0};
     };
 
@@ -667,10 +662,10 @@ void manifest_symlink_escape_rejected() {
     std::error_code sym_ec;
     std::filesystem::create_symlink(secret, bundle.path / "en-pl/model.bin", sym_ec);
     if (!sym_ec) {
-        const auto mpath =
-            bundle.write_file("manifest.ini",
-                              "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                              "model = en-pl/model.bin\nvocab = en-pl/vocab.spm\n");
+        const auto mpath = bundle.write_file(
+            "manifest.ini",
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+            "model = en-pl/model.bin\nvocab = en-pl/vocab.spm\n");
         auto loaded = ModelManifest::load_from_file(mpath);
         CHECK(loaded);
         const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
@@ -687,10 +682,10 @@ void manifest_symlink_escape_rejected() {
     std::error_code sym_ec2;
     std::filesystem::create_symlink(real_model, bundle2.path / "links/m.bin", sym_ec2);
     if (!sym_ec2) {
-        const auto mpath =
-            bundle2.write_file("manifest.ini",
-                               "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                               "model = links/m.bin\nvocab = real/vocab.spm\n");
+        const auto mpath = bundle2.write_file(
+            "manifest.ini",
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+            "model = links/m.bin\nvocab = real/vocab.spm\n");
         auto loaded = ModelManifest::load_from_file(mpath);
         CHECK(loaded);
         const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
@@ -700,10 +695,10 @@ void manifest_symlink_escape_rejected() {
     std::error_code sym_ec3;
     std::filesystem::create_symlink(outer.path, bundle2.path / "escape_dir", sym_ec3);
     if (!sym_ec3) {
-        const auto mpath =
-            bundle2.write_file("dir_escape.ini",
-                               "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                               "model = escape_dir/secret.bin\nvocab = real/vocab.spm\n");
+        const auto mpath = bundle2.write_file(
+            "dir_escape.ini",
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+            "model = escape_dir/secret.bin\nvocab = real/vocab.spm\n");
         auto loaded = ModelManifest::load_from_file(mpath);
         CHECK(loaded);
         const auto* entry = loaded.value().find_for_pair("bergamot", {"en", "pl"});
@@ -807,8 +802,9 @@ void bergamot_config_builder_and_native_flag() {
 
     // BergamotEngine::create rejects invalid gemm_precision and zero mini_batch_words
     BergamotEngineConfig bad_cfg;
-    bad_cfg.manifest =
-        ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n").value();
+    bad_cfg.manifest = ModelManifest::parse(
+                           "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n")
+                           .value();
     bad_cfg.runtime_config.gemm_precision = "invalid space";
     expect_error(BergamotEngine::create(bad_cfg), TranslationErrorCode::invalid_argument);
 
@@ -818,14 +814,11 @@ void bergamot_config_builder_and_native_flag() {
 
     // Runtime reporting is_available() == false fails fast without calling load_session()
     class UnavailableRuntime final : public IBergamotRuntime {
-       public:
+    public:
         std::atomic<int> load_calls{0};
-        bool is_available() const noexcept override {
-            return false;
-        }
-        Result<std::unique_ptr<IBergamotModelSession>> load_session(const ModelPackageEntry&,
-                                                                    const BergamotRuntimeConfig&,
-                                                                    std::stop_token) override {
+        bool is_available() const noexcept override { return false; }
+        Result<std::unique_ptr<IBergamotModelSession>> load_session(
+            const ModelPackageEntry&, const BergamotRuntimeConfig&, std::stop_token) override {
             ++load_calls;
             return TranslationError{TranslationErrorCode::internal_error, "should not be called",
                                     "bergamot"};
@@ -833,13 +826,87 @@ void bergamot_config_builder_and_native_flag() {
     };
     auto unavail = std::make_shared<UnavailableRuntime>();
     BergamotEngineConfig ok_cfg;
-    ok_cfg.manifest =
-        ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n").value();
+    ok_cfg.manifest = ModelManifest::parse(
+                          "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n")
+                          .value();
     ok_cfg.validate_files_on_load = false;
     auto eng = BergamotEngine::create(ok_cfg, unavail).value();
     expect_error(Translator(eng).translate({"Hello", {"en", "pl"}}),
                  TranslationErrorCode::engine_unavailable);
     CHECK(unavail->load_calls == 0);
+}
+
+void mlkit_c_bridge_utf8_and_error_paths() {
+    struct BridgeState {
+        int status_rc = 0;
+        int download_rc = 0;
+        int translate_rc = 0;
+    } state;
+
+    MlKitCBridgeVtable vtable;
+    vtable.supports_language = [](void*, const char* code) -> bool {
+        return std::strcmp(code, "en") == 0 || std::strcmp(code, "pl") == 0 ||
+               std::strcmp(code, "zh-Hant") == 0;
+    };
+    vtable.model_status = [](void* ud, const char*, const char*) -> int {
+        return static_cast<BridgeState*>(ud)->status_rc;
+    };
+    vtable.ensure_downloaded = [](void* ud, const char*, const char*, bool) -> int {
+        auto* s = static_cast<BridgeState*>(ud);
+        if (s->download_rc == 0) {
+            s->status_rc = 0;
+        }
+        return s->download_rc;
+    };
+    vtable.translate = [](void* ud, const char*, const char*, const char* text, size_t text_len,
+                          char* out_buf, size_t out_cap, size_t* out_written) -> int {
+        auto* s = static_cast<BridgeState*>(ud);
+        if (s->translate_rc != 0) {
+            return s->translate_rc;
+        }
+        // Echo multi-byte UTF-8 (including 4-byte emoji + Polish diacritics + CJK)
+        std::string output = "\xF0\x9F\x8E\xAE " + std::string(text, text_len) +
+                             " \xC5\xBB\xC3\xB3\xC5\x82\xC4\x87";
+        *out_written = output.size();
+        if (!out_buf || out_cap <= output.size()) {
+            return -2;
+        }
+        std::memcpy(out_buf, output.data(), output.size() + 1);
+        return 0;
+    };
+    vtable.user_data = &state;
+
+    MlKitEngineConfig cfg;
+    cfg.download_policy = MlKitDownloadPolicy::download_on_demand_wifi_only;
+    auto bridge = make_c_mlkit_bridge(vtable).value();
+    auto engine = MlKitEngine::create(std::move(bridge), cfg).value();
+    Translator translator(engine);
+
+    // 1. 4-byte supplementary UTF-8 (emoji + Polish + CJK) round-trip through C bridge
+    const std::string payload = "Hero \xF0\x9F\x94\xA5 \xE5\x8B\x87\xE8\x80\x85";
+    const auto ok_res = translator.translate({payload, {"en", "pl"}});
+    CHECK(ok_res);
+    CHECK(ok_res.value().text ==
+          "\xF0\x9F\x8E\xAE " + payload + " \xC5\xBB\xC3\xB3\xC5\x82\xC4\x87");
+
+    // 2. Negative status error propagates cleanly as model_load_failed
+    //    (e.g. main-thread guard or JNI exception while querying model availability)
+    state.status_rc = -1;
+    expect_error(translator.translate({"Hi", {"en", "zh-Hant"}}),
+                 TranslationErrorCode::model_load_failed);
+
+    // 3. Negative download error propagates cleanly as model_load_failed
+    state.status_rc = 1;
+    state.download_rc = -1;
+    expect_error(translator.translate({"Hi", {"en", "zh-Hant"}}),
+                 TranslationErrorCode::model_load_failed);
+
+    // 4. Negative translate error propagates cleanly as translation_failed
+    state.status_rc = 0;
+    state.download_rc = 0;
+    state.translate_rc = -1;
+    expect_error(translator.translate({"Hi", {"en", "pl"}}),
+                 TranslationErrorCode::translation_failed);
 }
 
 }  // namespace
@@ -858,6 +925,7 @@ int main(int argc, char** argv) {
         {"concurrent_load_cancellation_no_deadlock", concurrent_load_cancellation_no_deadlock},
         {"manifest_symlink_escape_rejected", manifest_symlink_escape_rejected},
         {"bergamot_config_builder_and_native_flag", bergamot_config_builder_and_native_flag},
+        {"mlkit_c_bridge_utf8_and_error_paths", mlkit_c_bridge_utf8_and_error_paths},
     };
     if (argc != 2) {
         return 2;
