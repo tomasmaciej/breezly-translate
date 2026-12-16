@@ -9,7 +9,14 @@ option(BREEZLY_BUILD_C_API "Build C ABI bindings" ON)
 option(BREEZLY_BUILD_BERGAMOT_ENGINE "Build Mozilla Bergamot engine adapter" ON)
 option(BREEZLY_BUILD_MLKIT_ENGINE "Build Google ML Kit engine adapter" ON)
 option(BREEZLY_BUILD_BENCHMARKS "Build performance benchmarks" OFF)
+option(BREEZLY_BUILD_EXAMPLES "Build example CLI tools" OFF)
 set(BREEZLY_BERGAMOT_SDK_DIR "" CACHE PATH "Optional path to Mozilla bergamot-translator SDK")
+option(BREEZLY_BERGAMOT_ALLOW_NO_BLAS "Allow building Bergamot without BLAS/MKL/Accelerate/Ruy (not recommended)" OFF)
+if(WIN32)
+    option(BREEZLY_BERGAMOT_STATIC_LIBS "Link Bergamot against static system libraries" ON)
+else()
+    option(BREEZLY_BERGAMOT_STATIC_LIBS "Link Bergamot against static system libraries (requires static BLAS/OpenBLAS)" OFF)
+endif()
 
 find_package(Threads REQUIRED)
 
@@ -88,6 +95,7 @@ endif()
 
 if(BREEZLY_BUILD_BERGAMOT_ENGINE)
     add_library(breezly_bergamot STATIC
+        engines/bergamot/bergamot_config_builder.cpp
         engines/bergamot/bergamot_engine.cpp
     )
     add_library(Breezly::Bergamot ALIAS breezly_bergamot)
@@ -95,9 +103,80 @@ if(BREEZLY_BUILD_BERGAMOT_ENGINE)
     set_target_properties(breezly_bergamot PROPERTIES POSITION_INDEPENDENT_CODE ON)
     breezly_warnings(breezly_bergamot)
     if(BREEZLY_BERGAMOT_SDK_DIR)
-        message(FATAL_ERROR
-            "BREEZLY_BERGAMOT_SDK_DIR native SDK linking is not implemented yet; "
-            "leave BREEZLY_BERGAMOT_SDK_DIR empty and inject an IBergamotRuntime implementation.")
+        get_filename_component(_breezly_bergamot_sdk_dir "${BREEZLY_BERGAMOT_SDK_DIR}" ABSOLUTE)
+        if(NOT EXISTS "${_breezly_bergamot_sdk_dir}/CMakeLists.txt")
+            message(FATAL_ERROR
+                "BREEZLY_BERGAMOT_SDK_DIR='${BREEZLY_BERGAMOT_SDK_DIR}' does not contain "
+                "CMakeLists.txt. Run ./scripts/setup_bergamot.sh --sdk first.")
+        endif()
+        if(NOT EXISTS "${_breezly_bergamot_sdk_dir}/3rd_party/marian-dev/CMakeLists.txt")
+            message(FATAL_ERROR
+                "Bergamot submodules appear uninitialized under '${_breezly_bergamot_sdk_dir}'. "
+                "Run: git -C '${_breezly_bergamot_sdk_dir}' submodule update --init --recursive")
+        endif()
+        set(COMPILE_CUDA OFF CACHE BOOL "Disable CUDA in Marian/Bergamot" FORCE)
+        set(COMPILE_CPU ON CACHE BOOL "Enable CPU backend in Marian/Bergamot" FORCE)
+        set(USE_SENTENCEPIECE ON CACHE BOOL "Enable SentencePiece in Marian/Bergamot" FORCE)
+        set(USE_WASM_COMPATIBLE_SOURCE OFF CACHE BOOL "Disable WASM source mode for native build" FORCE)
+        set(BUILD_TESTS OFF CACHE BOOL "Disable Bergamot internal test targets" FORCE)
+        # Upstream bergamot-translator defaults USE_STATIC_LIBS=ON, which restricts Marian's
+        # find_package(BLAS) to .a archives and silently falls back to a throwing sgemm() stub
+        # on distros shipping shared libopenblas.so / libblas.so (e.g. Fedora, Ubuntu).
+        set(USE_STATIC_LIBS "${BREEZLY_BERGAMOT_STATIC_LIBS}" CACHE BOOL
+            "Link Marian/Bergamot statically against non-system libs" FORCE)
+        # CMake 4.x compatibility for upstream sentencepiece/marian-dev submodules (< 3.5).
+        if(NOT DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+            set(CMAKE_POLICY_VERSION_MINIMUM "3.5")
+        endif()
+        add_subdirectory(
+            "${_breezly_bergamot_sdk_dir}"
+            "${CMAKE_CURRENT_BINARY_DIR}/_deps/bergamot-translator"
+            EXCLUDE_FROM_ALL)
+        if(NOT TARGET bergamot-translator)
+            message(FATAL_ERROR
+                "Expected target 'bergamot-translator' from '${_breezly_bergamot_sdk_dir}'")
+        endif()
+        if(NOT BREEZLY_BERGAMOT_ALLOW_NO_BLAS)
+            set(_breezly_marian_dir "${_breezly_bergamot_sdk_dir}/3rd_party/marian-dev")
+            get_directory_property(_breezly_marian_blas DIRECTORY "${_breezly_marian_dir}" DEFINITION BLAS_FOUND)
+            get_directory_property(_breezly_marian_mkl DIRECTORY "${_breezly_marian_dir}" DEFINITION MKL_FOUND)
+            get_directory_property(_breezly_marian_ruy DIRECTORY "${_breezly_marian_dir}" DEFINITION USE_RUY)
+            get_directory_property(_breezly_marian_apple DIRECTORY "${_breezly_marian_dir}" DEFINITION USE_APPLE_ACCELERATE)
+            if(NOT _breezly_marian_blas AND NOT _breezly_marian_mkl
+                    AND NOT _breezly_marian_ruy AND NOT _breezly_marian_apple
+                    AND NOT BLAS_LIBRARIES AND NOT MKL_LIBRARIES AND NOT APPLE)
+                message(FATAL_ERROR
+                    "Marian/Bergamot CPU inference requires a BLAS implementation (OpenBLAS, "
+                    "reference BLAS, or Intel MKL) for float32 attention sgemm(). Without BLAS, "
+                    "Marian builds a throwing sgemm() stub that aborts at runtime. "
+                    "Install OpenBLAS (Fedora: 'sudo dnf install openblas-devel blas-devel', "
+                    "Ubuntu/Debian: 'sudo apt-get install libopenblas-dev'), remove the build "
+                    "directory, and reconfigure (or set -DBREEZLY_BERGAMOT_ALLOW_NO_BLAS=ON).")
+            endif()
+        endif()
+        # Upstream marian-dev/bergamot-translator targets C++11 on older GCC versions:
+        # 1) Disable -Werror and noisy -Warray-bounds on third-party targets only (Breezly targets
+        #    remain strict).
+        # 2) Force-include <cstdint>/<cstddef>/<limits> for C++ sources to fix missing transitive
+        #    includes on GCC 13-16 (e.g. marian-dev/src/microsoft/quicksand.h).
+        if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+            foreach(_breezly_tp_target IN ITEMS marian bergamot-translator ssplit intgemm
+                    sentencepiece-static sentencepiece_train-static yaml-cpp SQLiteCpp fbgemm ruy)
+                if(TARGET "${_breezly_tp_target}")
+                    target_compile_options("${_breezly_tp_target}" PRIVATE
+                        -Wno-error
+                        -Wno-array-bounds
+                        "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstdint>"
+                        "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include cstddef>"
+                        "$<$<COMPILE_LANGUAGE:CXX>:SHELL:-include limits>"
+                    )
+                endif()
+            endforeach()
+        endif()
+        target_sources(breezly_bergamot PRIVATE engines/bergamot/bergamot_native_runtime.cpp)
+        target_compile_definitions(breezly_bergamot PUBLIC BREEZLY_HAS_BERGAMOT_SDK=1)
+        target_link_libraries(breezly_bergamot PRIVATE bergamot-translator)
+        message(STATUS "Breezly::Bergamot native Mozilla Bergamot SDK enabled (${_breezly_bergamot_sdk_dir})")
     endif()
 endif()
 
@@ -207,7 +286,7 @@ if(BUILD_TESTING)
                 mlkit_c_bridge_and_cancellation mlkit_c_bridge_overflow_rejection
                 mlkit_custom_id_and_manifest_hardening mlkit_statuses_and_manifest_dups
                 manifest_trailing_slash_dot_and_cwd concurrent_load_cancellation_no_deadlock
-                manifest_symlink_escape_rejected)
+                manifest_symlink_escape_rejected bergamot_config_builder_and_native_flag)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()
@@ -239,6 +318,14 @@ if(BREEZLY_BUILD_BENCHMARKS)
     breezly_warnings(breezly_benchmarks)
 endif()
 
+if(BREEZLY_BUILD_EXAMPLES)
+    if(BREEZLY_BUILD_BERGAMOT_ENGINE)
+        add_executable(breezly_bergamot_cli examples/bergamot_cli.cpp)
+        target_link_libraries(breezly_bergamot_cli PRIVATE Breezly::Bergamot)
+        breezly_warnings(breezly_bergamot_cli)
+    endif()
+endif()
+
 # Explicit developer targets: normal builds never modify source files.
 if(PROJECT_IS_TOP_LEVEL)
     find_program(CLANG_FORMAT_EXECUTABLE NAMES clang-format clang-format-22 clang-format-21 clang-format-20 clang-format-19 clang-format-18 clang-format-17 clang-format-16)
@@ -250,6 +337,7 @@ if(PROJECT_IS_TOP_LEVEL)
         "${PROJECT_SOURCE_DIR}/bindings/*.hpp" "${PROJECT_SOURCE_DIR}/bindings/*.h"
         "${PROJECT_SOURCE_DIR}/bindings/*.cpp" "${PROJECT_SOURCE_DIR}/bindings/*.c"
         "${PROJECT_SOURCE_DIR}/benchmarks/*.hpp" "${PROJECT_SOURCE_DIR}/benchmarks/*.cpp"
+        "${PROJECT_SOURCE_DIR}/examples/*.hpp" "${PROJECT_SOURCE_DIR}/examples/*.cpp"
         "${PROJECT_SOURCE_DIR}/tests/*.hpp" "${PROJECT_SOURCE_DIR}/tests/*.h"
         "${PROJECT_SOURCE_DIR}/tests/*.cpp" "${PROJECT_SOURCE_DIR}/tests/*.c")
     if(CLANG_FORMAT_EXECUTABLE)

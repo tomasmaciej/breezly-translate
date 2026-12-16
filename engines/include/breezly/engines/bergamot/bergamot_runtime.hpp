@@ -12,33 +12,29 @@
 
 namespace breezly::engines {
 
-enum class BergamotGemmPrecision {
-    int8_shift_all,
-    int8_shift_alpha_all,
-    float32,
-};
-
 struct BergamotRuntimeConfig {
+    std::size_t cpu_threads = 1;
     std::size_t workspace_mb = 64;
     std::size_t beam_size = 1;
-    std::size_t cpu_threads = 1;
-    bool use_shortlist = true;
-    BergamotGemmPrecision gemm_precision = BergamotGemmPrecision::int8_shift_alpha_all;
+    std::size_t mini_batch_words = 1024;
+    // Optional explicit Marian gemm-precision (e.g. "int8shiftAlphaAll", "int8shiftAll",
+    // "float32"). When empty, precision is auto-detected from the model weights filename.
+    std::string gemm_precision;
+    // Enable Bergamot's native HTML tag preservation mode (requires soft alignment).
+    bool html_mode = false;
 };
 
-// Loaded Bergamot/Marian model instance contract.
+// Active loaded Bergamot/Marian model session.
 class IBergamotModelSession {
    public:
     virtual ~IBergamotModelSession() = default;
 
     [[nodiscard]] virtual Result<std::string> translate(const LanguagePair& pair,
                                                         std::string_view text,
-                                                        std::stop_token stop) = 0;
+                                                        std::stop_token stop = {}) = 0;
 };
 
-// Low-level runtime port wrapping Mozilla's bergamot-translator / Marian NMT SDK.
-// Separating this port lets BergamotEngine be fully tested without the native SDK
-// and swapped cleanly when BREEZLY_HAS_BERGAMOT_SDK is enabled.
+// Runtime factory decoupling BergamotEngine from Marian/Bergamot headers and build flags.
 class IBergamotRuntime {
    public:
     virtual ~IBergamotRuntime() = default;
@@ -46,12 +42,14 @@ class IBergamotRuntime {
     [[nodiscard]] virtual bool is_available() const noexcept = 0;
     [[nodiscard]] virtual Result<std::unique_ptr<IBergamotModelSession>> load_session(
         const ModelPackageEntry& package, const BergamotRuntimeConfig& runtime_config,
-        std::stop_token stop) = 0;
+        std::stop_token stop = {}) = 0;
 };
 
-// Returns the default native Mozilla Bergamot runtime adapter.
-// When built without BREEZLY_HAS_BERGAMOT_SDK, load_session() fails cleanly
-// with TranslationErrorCode::engine_unavailable.
+// Returns true when Breezly::Bergamot was built with BREEZLY_BERGAMOT_SDK_DIR linked.
+[[nodiscard]] bool is_native_bergamot_available() noexcept;
+
+// Returns the built-in native Bergamot runtime (or an unlinked stub returning engine_unavailable
+// when built without BREEZLY_BERGAMOT_SDK_DIR).
 [[nodiscard]] std::shared_ptr<IBergamotRuntime> make_native_bergamot_runtime();
 
 }  // namespace breezly::engines

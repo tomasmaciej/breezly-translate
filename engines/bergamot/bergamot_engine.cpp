@@ -3,9 +3,12 @@
 #include <new>
 #include <utility>
 
+#include "breezly/engines/bergamot/bergamot_config_builder.hpp"
+
 namespace breezly::engines {
 namespace {
 
+#ifndef BREEZLY_HAS_BERGAMOT_SDK
 class UnlinkedBergamotRuntime final : public IBergamotRuntime {
    public:
     bool is_available() const noexcept override {
@@ -17,11 +20,13 @@ class UnlinkedBergamotRuntime final : public IBergamotRuntime {
                                                                 std::stop_token) override {
         return TranslationError{
             TranslationErrorCode::engine_unavailable,
-            "Mozilla Bergamot native SDK is not linked (inject an IBergamotRuntime implementation)",
+            "Mozilla Bergamot native SDK is not linked (configure with "
+            "-DBREEZLY_BERGAMOT_SDK_DIR=<path> or inject an IBergamotRuntime implementation)",
             package.engine_id,
         };
     }
 };
+#endif
 
 class BergamotTranslationModel final : public ITranslationModel {
    public:
@@ -65,9 +70,15 @@ class BergamotTranslationModel final : public ITranslationModel {
 
 }  // namespace
 
+#ifndef BREEZLY_HAS_BERGAMOT_SDK
+bool is_native_bergamot_available() noexcept {
+    return false;
+}
+
 std::shared_ptr<IBergamotRuntime> make_native_bergamot_runtime() {
     return std::make_shared<UnlinkedBergamotRuntime>();
 }
+#endif
 
 BergamotEngine::BergamotEngine(std::string engine_id, ModelManifest manifest,
                                bool validate_files_on_load, BergamotRuntimeConfig runtime_config,
@@ -75,7 +86,7 @@ BergamotEngine::BergamotEngine(std::string engine_id, ModelManifest manifest,
     : engine_id_(std::move(engine_id)),
       manifest_(std::move(manifest)),
       validate_files_on_load_(validate_files_on_load),
-      runtime_config_(runtime_config),
+      runtime_config_(std::move(runtime_config)),
       runtime_(std::move(runtime)) {}
 
 Result<std::shared_ptr<BergamotEngine>> BergamotEngine::create(
@@ -85,10 +96,14 @@ Result<std::shared_ptr<BergamotEngine>> BergamotEngine::create(
             TranslationErrorCode::invalid_argument, "Bergamot engine_id must not be empty", {}};
     }
     if (config.runtime_config.workspace_mb == 0 || config.runtime_config.beam_size == 0 ||
-        config.runtime_config.cpu_threads == 0) {
+        config.runtime_config.cpu_threads == 0 || config.runtime_config.mini_batch_words == 0) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "Bergamot runtime_config parameters must be greater than zero",
                                 config.engine_id};
+    }
+    if (!is_valid_bergamot_gemm_precision(config.runtime_config.gemm_precision)) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Invalid characters in Bergamot gemm_precision", config.engine_id};
     }
 
     ModelManifest manifest;
@@ -116,7 +131,7 @@ Result<std::shared_ptr<BergamotEngine>> BergamotEngine::create(
 
     return std::shared_ptr<BergamotEngine>(new BergamotEngine(
         std::move(config.engine_id), std::move(manifest), config.validate_files_on_load,
-        config.runtime_config, std::move(runtime)));
+        std::move(config.runtime_config), std::move(runtime)));
 }
 
 EngineDescriptor BergamotEngine::descriptor() const {
@@ -158,6 +173,14 @@ Result<std::unique_ptr<ITranslationModel>> BergamotEngine::load_model(const Mode
         if (!files_ok) {
             return std::move(files_ok).error();
         }
+    }
+    if (!runtime_->is_available()) {
+        return TranslationError{
+            TranslationErrorCode::engine_unavailable,
+            "Mozilla Bergamot runtime is not available (configure with "
+            "-DBREEZLY_BERGAMOT_SDK_DIR=<path> or inject an IBergamotRuntime implementation)",
+            engine_id_,
+        };
     }
 
     struct LoadGuard {

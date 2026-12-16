@@ -1,49 +1,127 @@
 {
   "version": 5,
-  "cmakeMinimumRequired": { "major": 3, "minor": 24, "patch": 0 },
+  "cmakeMinimumRequired": {
+    "major": 3,
+    "minor": 24,
+    "patch": 0
+  },
   "configurePresets": [
     {
       "name": "debug",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/debug",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_EXPORT_COMPILE_COMMANDS": "ON", "BUILD_TESTING": "ON" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "BUILD_TESTING": "ON"
+      }
     },
     {
       "name": "release",
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/release",
-      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release"
+      }
     },
     {
       "name": "sanitizers",
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/sanitizers",
-      "cacheVariables": { "BREEZLY_ENABLE_SANITIZERS": "ON" }
+      "cacheVariables": {
+        "BREEZLY_ENABLE_SANITIZERS": "ON"
+      }
     },
     {
       "name": "tsan",
       "inherits": "debug",
       "binaryDir": "${sourceDir}/build/tsan",
-      "cacheVariables": { "BREEZLY_ENABLE_TSAN": "ON" }
+      "cacheVariables": {
+        "BREEZLY_ENABLE_TSAN": "ON"
+      }
     },
     {
       "name": "benchmarks",
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/benchmarks",
-      "cacheVariables": { "BREEZLY_BUILD_BENCHMARKS": "ON", "BUILD_TESTING": "OFF" }
+      "cacheVariables": {
+        "BREEZLY_BUILD_BENCHMARKS": "ON",
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
+      "name": "bergamot-native",
+      "inherits": "release",
+      "binaryDir": "${sourceDir}/build/bergamot-native",
+      "cacheVariables": {
+        "BREEZLY_BERGAMOT_SDK_DIR": "${sourceDir}/third_party/bergamot-translator",
+        "BREEZLY_BUILD_EXAMPLES": "ON",
+        "BUILD_TESTING": "ON",
+        "CMAKE_POLICY_VERSION_MINIMUM": "3.5"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "debug", "configurePreset": "debug" },
-    { "name": "release", "configurePreset": "release" },
-    { "name": "sanitizers", "configurePreset": "sanitizers" },
-    { "name": "tsan", "configurePreset": "tsan" },
-    { "name": "benchmarks", "configurePreset": "benchmarks" }
+    {
+      "name": "debug",
+      "configurePreset": "debug"
+    },
+    {
+      "name": "release",
+      "configurePreset": "release"
+    },
+    {
+      "name": "sanitizers",
+      "configurePreset": "sanitizers"
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan"
+    },
+    {
+      "name": "benchmarks",
+      "configurePreset": "benchmarks"
+    },
+    {
+      "name": "bergamot-native",
+      "configurePreset": "bergamot-native"
+    }
   ],
   "testPresets": [
-    { "name": "debug", "configurePreset": "debug", "output": { "outputOnFailure": true } },
-    { "name": "release", "configurePreset": "release", "output": { "outputOnFailure": true } },
-    { "name": "sanitizers", "configurePreset": "sanitizers", "output": { "outputOnFailure": true } },
-    { "name": "tsan", "configurePreset": "tsan", "output": { "outputOnFailure": true } }
+    {
+      "name": "debug",
+      "configurePreset": "debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "release",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "sanitizers",
+      "configurePreset": "sanitizers",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "tsan",
+      "configurePreset": "tsan",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "bergamot-native",
+      "configurePreset": "bergamot-native",
+      "output": {
+        "outputOnFailure": true
+      }
+    }
   ]
 }

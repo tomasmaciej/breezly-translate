@@ -1,0 +1,222 @@
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <utility>
+
+#include "breezly/engines/bergamot/bergamot_config_builder.hpp"
+#include "breezly/engines/bergamot/bergamot_runtime.hpp"
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wall"
+#pragma GCC diagnostic ignored "-Wextra"
+#pragma GCC diagnostic ignored "-Wpedantic"
+#elif defined(_MSC_VER)
+#pragma warning(push, 0)
+#endif
+
+#if __has_include("common/logging.h")
+#include "common/logging.h"
+#endif
+#include "translator/parser.h"
+#include "translator/response.h"
+#include "translator/response_options.h"
+#include "translator/service.h"
+#include "translator/translation_model.h"
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#elif defined(_MSC_VER)
+#pragma warning(pop)
+#endif
+
+namespace breezly::engines {
+namespace {
+
+// By default Marian's ABORT() macro calls std::abort(), which would terminate the host process on
+// corrupted model weights or vocabulary files. Enable exception-on-abort once before any Marian
+// worker thread starts so errors convert cleanly into Breezly TranslationError results.
+void ensure_marian_throws_on_abort() {
+    static std::once_flag flag;
+    std::call_once(flag, [] {
+        using namespace marian;
+        setThrowExceptionOnAbort(true);
+    });
+}
+
+class NativeBergamotSession final : public IBergamotModelSession {
+   public:
+    NativeBergamotSession(std::string engine_id, BergamotRuntimeConfig runtime_config,
+                          std::shared_ptr<marian::bergamot::TranslationModel> model,
+                          std::unique_ptr<marian::bergamot::AsyncService> service)
+        : engine_id_(std::move(engine_id)),
+          runtime_config_(std::move(runtime_config)),
+          model_(std::move(model)),
+          service_(std::move(service)) {}
+
+    // Member destruction order destroys `service_` first (joining all worker threads and running
+    // any in-flight callbacks) before releasing `model_`.
+    ~NativeBergamotSession() override = default;
+
+    Result<std::string> translate(const LanguagePair&, std::string_view text,
+                                  std::stop_token stop) override {
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                    engine_id_};
+        }
+        if (text.empty()) {
+            return std::string{};
+        }
+
+        // Heap-allocated shared state guarantees that if the caller exits early due to
+        // std::stop_token cancellation, the worker thread callback never touches freed memory.
+        struct PendingTranslation {
+            std::mutex mutex;
+            std::condition_variable_any cv;
+            bool done = false;
+            std::string translated_text;
+            std::string error_message;
+        };
+
+        auto pending = std::make_shared<PendingTranslation>();
+        marian::bergamot::ResponseOptions response_options{};
+        response_options.HTML = runtime_config_.html_mode;
+
+        try {
+            service_->translate(
+                model_, std::string(text),
+                [pending](marian::bergamot::Response&& response) {
+                    std::string out;
+                    std::string err;
+                    try {
+                        out = std::move(response.target.text);
+                    } catch (const std::exception& e) {
+                        err = e.what();
+                    } catch (...) {
+                        err = "Unknown exception while reading Bergamot response";
+                    }
+                    {
+                        std::lock_guard lock(pending->mutex);
+                        pending->translated_text = std::move(out);
+                        pending->error_message = std::move(err);
+                        pending->done = true;
+                    }
+                    pending->cv.notify_all();
+                },
+                response_options);
+        } catch (const std::bad_alloc&) {
+            return TranslationError{TranslationErrorCode::insufficient_memory,
+                                    "Bergamot translation allocation failed", engine_id_};
+        } catch (const std::exception& e) {
+            return TranslationError{TranslationErrorCode::translation_failed,
+                                    std::string("Bergamot translate failed: ") + e.what(),
+                                    engine_id_};
+        } catch (...) {
+            return TranslationError{TranslationErrorCode::translation_failed,
+                                    "Unknown exception submitting Bergamot translation request",
+                                    engine_id_};
+        }
+
+        std::unique_lock lock(pending->mutex);
+        if (!pending->cv.wait(lock, stop, [&] { return pending->done; }) || stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                    engine_id_};
+        }
+        if (!pending->error_message.empty()) {
+            return TranslationError{TranslationErrorCode::translation_failed,
+                                    pending->error_message, engine_id_};
+        }
+        return std::move(pending->translated_text);
+    }
+
+   private:
+    std::string engine_id_;
+    BergamotRuntimeConfig runtime_config_;
+    // Declaration order is load-bearing: `service_` must be destroyed before `model_`.
+    std::shared_ptr<marian::bergamot::TranslationModel> model_;
+    std::unique_ptr<marian::bergamot::AsyncService> service_;
+};
+
+class NativeBergamotRuntime final : public IBergamotRuntime {
+   public:
+    bool is_available() const noexcept override {
+        return true;
+    }
+
+    Result<std::unique_ptr<IBergamotModelSession>> load_session(
+        const ModelPackageEntry& package, const BergamotRuntimeConfig& runtime_config,
+        std::stop_token stop) override {
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                    package.engine_id};
+        }
+
+        ensure_marian_throws_on_abort();
+
+        try {
+            marian::bergamot::TranslationModel::Config options;
+            if (package.artifacts.config_file && !package.artifacts.config_file->empty()) {
+                options = marian::bergamot::parseOptionsFromFilePath(
+                    package.artifacts.config_file->string());
+            } else {
+                auto yaml = build_bergamot_marian_yaml(package, runtime_config);
+                if (!yaml) {
+                    return std::move(yaml).error();
+                }
+                options = marian::bergamot::parseOptionsFromString(yaml.value());
+            }
+
+            if (stop.stop_requested()) {
+                return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                        package.engine_id};
+            }
+
+            auto model = std::make_shared<marian::bergamot::TranslationModel>(
+                options, runtime_config.cpu_threads);
+
+            if (stop.stop_requested()) {
+                return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                        package.engine_id};
+            }
+
+            marian::bergamot::AsyncService::Config service_config{};
+            service_config.numWorkers = runtime_config.cpu_threads;
+            // Breezly::Core owns translation caching; keep Bergamot's internal cache disabled.
+            service_config.cacheSize = 0;
+
+            auto service = std::make_unique<marian::bergamot::AsyncService>(service_config);
+
+            return std::unique_ptr<IBergamotModelSession>(std::make_unique<NativeBergamotSession>(
+                package.engine_id, runtime_config, std::move(model), std::move(service)));
+        } catch (const std::bad_alloc&) {
+            return TranslationError{TranslationErrorCode::insufficient_memory,
+                                    "Out of memory while loading Bergamot model",
+                                    package.engine_id};
+        } catch (const std::exception& e) {
+            return TranslationError{TranslationErrorCode::model_load_failed,
+                                    std::string("Bergamot failed to load model: ") + e.what(),
+                                    package.engine_id};
+        } catch (...) {
+            return TranslationError{TranslationErrorCode::model_load_failed,
+                                    "Unknown exception while loading Bergamot model",
+                                    package.engine_id};
+        }
+    }
+};
+
+}  // namespace
+
+bool is_native_bergamot_available() noexcept {
+    return true;
+}
+
+std::shared_ptr<IBergamotRuntime> make_native_bergamot_runtime() {
+    ensure_marian_throws_on_abort();
+    return std::make_shared<NativeBergamotRuntime>();
+}
+
+}  // namespace breezly::engines

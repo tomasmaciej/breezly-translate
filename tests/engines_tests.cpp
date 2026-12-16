@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "breezly/engines/bergamot/bergamot_config_builder.hpp"
 #include "breezly/engines/bergamot/bergamot_engine.hpp"
 #include "breezly/engines/common/model_manifest.hpp"
 #include "breezly/engines/mlkit/mlkit_engine.hpp"
@@ -308,10 +309,19 @@ vocab = en-pl/vocab.spm
                  TranslationErrorCode::internal_error);
     runtime->throw_on_translate = false;
 
+#ifndef BREEZLY_HAS_BERGAMOT_SDK
     // Default unlinked native runtime returns engine_unavailable cleanly
+    CHECK(!is_native_bergamot_available());
     auto unlinked = BergamotEngine::create(cfg).value();
     expect_error(Translator(unlinked).translate({"Hello", {"en", "pl"}}),
                  TranslationErrorCode::engine_unavailable);
+#else
+    // Linked native runtime rejects dummy non-Marian weight files cleanly as model_load_failed
+    CHECK(is_native_bergamot_available());
+    auto native_eng = BergamotEngine::create(cfg).value();
+    expect_error(Translator(native_eng).translate({"Hello", {"en", "pl"}}),
+                 TranslationErrorCode::model_load_failed);
+#endif
 
     // Pre-cancelled stop token
     std::stop_source stop;
@@ -724,6 +734,114 @@ void manifest_symlink_escape_rejected() {
     }
 }
 
+void bergamot_config_builder_and_native_flag() {
+    // Precision auto-detection
+    CHECK(detect_bergamot_gemm_precision("en-pl/model.enpl.intgemm.alphas.bin") ==
+          "int8shiftAlphaAll");
+    CHECK(detect_bergamot_gemm_precision("en-pl/model.enpl.intgemm.bin") == "int8shiftAll");
+    CHECK(detect_bergamot_gemm_precision("en-pl/model.enpl.npz").empty());
+    CHECK(is_valid_bergamot_gemm_precision("int8shiftAlphaAll"));
+    CHECK(!is_valid_bergamot_gemm_precision("int8\nbeam-size: 9"));
+
+    // Shared SentencePiece vocab is duplicated to [vocab, vocab] and shortlist + html alignment
+    // are emitted properly.
+    ModelPackageEntry entry;
+    entry.model_id = "en-pl";
+    entry.engine_id = "bergamot";
+    entry.version = "1.0";
+    entry.supported_pairs = {{"en", "pl"}};
+    entry.artifacts.model_file = "/opt/models/en-pl/model.enpl.intgemm.alphas.bin";
+    entry.artifacts.vocab_files = {"/opt/models/en-pl/vocab.enpl.spm"};
+    entry.artifacts.shortlist_file = "/opt/models/en-pl/lex.50.50.enpl.s2t.bin";
+
+    BergamotRuntimeConfig rcfg;
+    rcfg.workspace_mb = 48;
+    rcfg.beam_size = 2;
+    rcfg.mini_batch_words = 512;
+    rcfg.html_mode = true;
+
+    const auto yaml_res = build_bergamot_marian_yaml(entry, rcfg);
+    CHECK(yaml_res);
+    const std::string& yaml = yaml_res.value();
+    CHECK(yaml.find("\"/opt/models/en-pl/model.enpl.intgemm.alphas.bin\"") != std::string::npos);
+    const std::size_t first_vocab = yaml.find("\"/opt/models/en-pl/vocab.enpl.spm\"");
+    CHECK(first_vocab != std::string::npos);
+    CHECK(yaml.find("\"/opt/models/en-pl/vocab.enpl.spm\"", first_vocab + 1) != std::string::npos);
+    CHECK(yaml.find("\"/opt/models/en-pl/lex.50.50.enpl.s2t.bin\"") != std::string::npos);
+    CHECK(yaml.find("beam-size: 2") != std::string::npos);
+    CHECK(yaml.find("workspace: 48") != std::string::npos);
+    CHECK(yaml.find("mini-batch-words: 512") != std::string::npos);
+    // Verify classic numeric formatting (>= 1000 never emits locale thousands separators).
+    BergamotRuntimeConfig rcfg_large = rcfg;
+    rcfg_large.mini_batch_words = 1024;
+    const auto yaml_large = build_bergamot_marian_yaml(entry, rcfg_large);
+    CHECK(yaml_large && yaml_large.value().find("mini-batch-words: 1024\n") != std::string::npos);
+    CHECK(yaml.find("gemm-precision: int8shiftAlphaAll") != std::string::npos);
+    CHECK(yaml.find("alignment: soft") != std::string::npos);
+
+    // Explicit dual vocab files are preserved without duplication, and explicit gemm_precision
+    // overrides auto-detection.
+    entry.artifacts.vocab_files = {"/opt/models/src.spm", "/opt/models/trg.spm"};
+    entry.artifacts.shortlist_file.reset();
+    rcfg.gemm_precision = "float32";
+    rcfg.html_mode = false;
+    const auto yaml_dual = build_bergamot_marian_yaml(entry, rcfg);
+    CHECK(yaml_dual);
+    CHECK(yaml_dual.value().find("\"/opt/models/src.spm\"") != std::string::npos);
+    CHECK(yaml_dual.value().find("\"/opt/models/trg.spm\"") != std::string::npos);
+    CHECK(yaml_dual.value().find("shortlist:") == std::string::npos);
+    CHECK(yaml_dual.value().find("gemm-precision: float32") != std::string::npos);
+    CHECK(yaml_dual.value().find("alignment: soft") == std::string::npos);
+
+    // YAML escaping of quotes and rejection of control characters / invalid gemm_precision
+    entry.artifacts.model_file = "/tmp/dir\"quoted/model.bin";
+    const auto yaml_esc = build_bergamot_marian_yaml(entry, rcfg);
+    CHECK(yaml_esc && yaml_esc.value().find("\\\"quoted") != std::string::npos);
+
+    entry.artifacts.model_file = "/tmp/bad\nline/model.bin";
+    expect_error(build_bergamot_marian_yaml(entry, rcfg), TranslationErrorCode::invalid_argument);
+
+    entry.artifacts.model_file = "/tmp/ok/model.bin";
+    rcfg.gemm_precision = "bad;value";
+    expect_error(build_bergamot_marian_yaml(entry, rcfg), TranslationErrorCode::invalid_argument);
+
+    // BergamotEngine::create rejects invalid gemm_precision and zero mini_batch_words
+    BergamotEngineConfig bad_cfg;
+    bad_cfg.manifest =
+        ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n").value();
+    bad_cfg.runtime_config.gemm_precision = "invalid space";
+    expect_error(BergamotEngine::create(bad_cfg), TranslationErrorCode::invalid_argument);
+
+    bad_cfg.runtime_config.gemm_precision.clear();
+    bad_cfg.runtime_config.mini_batch_words = 0;
+    expect_error(BergamotEngine::create(bad_cfg), TranslationErrorCode::invalid_argument);
+
+    // Runtime reporting is_available() == false fails fast without calling load_session()
+    class UnavailableRuntime final : public IBergamotRuntime {
+       public:
+        std::atomic<int> load_calls{0};
+        bool is_available() const noexcept override {
+            return false;
+        }
+        Result<std::unique_ptr<IBergamotModelSession>> load_session(const ModelPackageEntry&,
+                                                                    const BergamotRuntimeConfig&,
+                                                                    std::stop_token) override {
+            ++load_calls;
+            return TranslationError{TranslationErrorCode::internal_error, "should not be called",
+                                    "bergamot"};
+        }
+    };
+    auto unavail = std::make_shared<UnavailableRuntime>();
+    BergamotEngineConfig ok_cfg;
+    ok_cfg.manifest =
+        ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n").value();
+    ok_cfg.validate_files_on_load = false;
+    auto eng = BergamotEngine::create(ok_cfg, unavail).value();
+    expect_error(Translator(eng).translate({"Hello", {"en", "pl"}}),
+                 TranslationErrorCode::engine_unavailable);
+    CHECK(unavail->load_calls == 0);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -739,6 +857,7 @@ int main(int argc, char** argv) {
         {"manifest_trailing_slash_dot_and_cwd", manifest_trailing_slash_dot_and_cwd},
         {"concurrent_load_cancellation_no_deadlock", concurrent_load_cancellation_no_deadlock},
         {"manifest_symlink_escape_rejected", manifest_symlink_escape_rejected},
+        {"bergamot_config_builder_and_native_flag", bergamot_config_builder_and_native_flag},
     };
     if (argc != 2) {
         return 2;
