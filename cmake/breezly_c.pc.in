@@ -1,0 +1,10 @@
+prefix=${pcfiledir}/@_breezly_pc_rel_prefix@
+exec_prefix=${prefix}
+libdir=${prefix}/@CMAKE_INSTALL_LIBDIR@
+includedir=${prefix}/@CMAKE_INSTALL_INCLUDEDIR@
+
+Name: breezly_c
+Description: Engine-agnostic C11 translation pipeline ABI (breezly-translate)
+Version: @PROJECT_VERSION@
+Libs: -L${libdir} -lbreezly_c
+Cflags: -I${includedir}@_breezly_pc_cflags_extra@

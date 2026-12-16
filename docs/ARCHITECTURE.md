@@ -10,7 +10,7 @@
 | `Breezly::EngineCommon` | `engines/common/` | Shared `ModelManifest` INI parser and path-traversal/symlink artifact validation |
 | `Breezly::Bergamot` | `engines/bergamot/` | Mozilla Bergamot adapter + optional native SDK runtime (`-DBREEZLY_BERGAMOT_SDK_DIR=...`) |
 | `Breezly::MlKit` | `engines/mlkit/` | Google ML Kit adapter (`IMlKitPlatformBridge` / `MlKitCBridgeVtable`) + Android/iOS bridges |
-| `Breezly::C` | `bindings/c/` | C11 ABI wrapper (`breezly.h`) over `Breezly::Core` |
+| `Breezly::C` / `Breezly::CShared` | `bindings/c/` | Static and optional shared C11 ABI (`breezly.h`) with strict `bt_*` symbol isolation |
 
 ## Error Handling & Thread Safety
 
@@ -28,6 +28,8 @@
 | Option | Default | Effect |
 | :--- | :---: | :--- |
 | `BREEZLY_BUILD_C_API` | `ON` | Build `Breezly::C` (`bindings/c/breezly.h`) |
+| `BREEZLY_BUILD_SHARED` | `OFF` | Build shared C11 ABI library (`Breezly::CShared`, exports strictly 40 `bt_*` symbols) |
+| `BREEZLY_INSTALL` | Top-level `ON` | Generate CMake `install()`, `BreezlyConfig.cmake`, and `breezly_c.pc` |
 | `BREEZLY_BUILD_BERGAMOT_ENGINE` | `ON` | Build `Breezly::Bergamot` adapter |
 | `BREEZLY_BERGAMOT_SDK_DIR` | `""` | Path to cloned `browsermt/bergamot-translator` for native inference |
 | `BREEZLY_BUILD_MLKIT_ENGINE` | `ON` | Build `Breezly::MlKit` adapter |
@@ -53,4 +55,27 @@ cmake --preset benchmarks && cmake --build --preset benchmarks
 # Formatting (requires clang-format >= 16)
 cmake --build --preset debug --target format
 cmake --build --preset debug --target format-check
+```
+
+## Installing & Consuming via CMake / `pkg-config`
+
+```bash
+cmake -B build/dist -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DBREEZLY_BUILD_SHARED=ON -DBREEZLY_INSTALL=ON
+cmake --build build/dist
+cmake --install build/dist --prefix /usr/local
+```
+
+**CMake (`find_package`):**
+
+```cmake
+find_package(Breezly 0.1 CONFIG REQUIRED)
+target_link_libraries(my_cpp_app PRIVATE Breezly::Core)
+target_link_libraries(my_c_app PRIVATE Breezly::CShared)
+```
+
+**`pkg-config` (relocatable via `${pcfiledir}`):**
+
+```bash
+cc -std=c11 app.c $(pkg-config --cflags --libs breezly_c) -o app
 ```

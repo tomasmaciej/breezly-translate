@@ -52,18 +52,18 @@ jobs:
             extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON -DBREEZLY_BUILD_BENCHMARKS=ON -DBREEZLY_MLKIT_ANDROID_JNI=ON"
             run_example: true
             disable_aslr: false
-          - label: GCC Release + Examples
+          - label: GCC Release + Shared C ABI
             cc: gcc
             cxx: g++
             build_type: Release
-            extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON"
+            extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON -DBREEZLY_BUILD_SHARED=ON"
             run_example: true
             disable_aslr: false
-          - label: Clang Release + Examples
+          - label: Clang Release + Shared C ABI
             cc: clang
             cxx: clang++
             build_type: Release
-            extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON"
+            extra_flags: "-DBREEZLY_BUILD_EXAMPLES=ON -DBREEZLY_BUILD_SHARED=ON"
             run_example: true
             disable_aslr: false
           - label: GCC ASan+UBSan
@@ -118,8 +118,83 @@ jobs:
             ./build/breezly_budgeted_provider_example
           fi
 
+  packaging:
+    name: Linux Install, Symbol Isolation & pkg-config
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build pkg-config
+
+      - name: Build & install shared package
+        run: |
+          cmake -B build/pkg -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_TESTING=ON -DBREEZLY_BUILD_SHARED=ON -DBREEZLY_INSTALL=ON
+          cmake --build build/pkg --parallel
+          ctest --test-dir build/pkg --output-on-failure --parallel "$(nproc)"
+          cmake --install build/pkg --prefix "$PWD/build/install"
+
+      - name: Verify strict ELF symbol isolation (40 bt_* symbols only)
+        run: |
+          LIB="$(find build/install -name 'libbreezly_c.so.*.*.*' | head -n 1)"
+          test -n "$LIB"
+          SYMS="$(nm -D --defined-only "$LIB" | awk '$2 ~ /^[TVW]$/ && $3 !~ /^BREEZLY_C_/ { print $3 }' | sort)"
+          echo "$SYMS"
+          COUNT="$(echo "$SYMS" | wc -l)"
+          echo "Exported symbol count: $COUNT"
+          test "$COUNT" -eq 40
+          BAD="$(echo "$SYMS" | grep -v '^bt_' || true)"
+          test -z "$BAD"
+
+      - name: Verify CMake find_package(Breezly) & relocatable pkg-config
+        run: |
+          mkdir -p build/consumer
+          cat > build/consumer/CMakeLists.txt << 'EOF'
+          cmake_minimum_required(VERSION 3.24)
+          project(breezly_consumer LANGUAGES C CXX)
+          find_package(Breezly 0.1 CONFIG REQUIRED)
+          add_executable(cpp_consumer main.cpp)
+          target_link_libraries(cpp_consumer PRIVATE Breezly::Core Breezly::Bergamot Breezly::MlKit)
+          add_executable(c_consumer main.c)
+          target_compile_features(c_consumer PRIVATE c_std_11)
+          target_link_libraries(c_consumer PRIVATE Breezly::CShared)
+          EOF
+          cat > build/consumer/main.cpp << 'EOF'
+          #include "breezly/translator.hpp"
+          #include "breezly/engines/bergamot/bergamot_engine.hpp"
+          #include "breezly/engines/mlkit/mlkit_engine.hpp"
+          int main() {
+              auto res = breezly::engines::to_mlkit_language_code("en-US");
+              return res == "en" ? 0 : 1;
+          }
+          EOF
+          cat > build/consumer/main.c << 'EOF'
+          #include <string.h>
+          #include "breezly.h"
+          int main(void) {
+              return strcmp(bt_version_string(), "0.1.0") == 0 ? 0 : 1;
+          }
+          EOF
+          cmake -S build/consumer -B build/consumer/build -G Ninja \
+            -DCMAKE_PREFIX_PATH="$PWD/build/install"
+          cmake --build build/consumer/build
+          ./build/consumer/build/cpp_consumer
+          ./build/consumer/build/c_consumer
+
+          # Relocate install prefix to verify ${pcfiledir} pkg-config portability
+          mv build/install build/install_moved
+          PC_DIR="$(dirname "$(find build/install_moved -name 'breezly_c.pc' | head -n 1)")"
+          LIB_DIR="$(dirname "$(find build/install_moved -name 'libbreezly_c.so' | head -n 1)")"
+          PKG_CONFIG_PATH="$PC_DIR" gcc -std=c11 build/consumer/main.c \
+            $(PKG_CONFIG_PATH="$PC_DIR" pkg-config --cflags --libs breezly_c) \
+            -Wl,-rpath,"$PWD/$LIB_DIR" -o build/consumer/pc_consumer
+          ./build/consumer/pc_consumer
+
   macos:
-    name: macOS (AppleClang Release)
+    name: macOS (AppleClang Release + Shared C ABI)
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -129,6 +204,7 @@ jobs:
           cmake -B build \
             -DCMAKE_BUILD_TYPE=Release \
             -DBUILD_TESTING=ON \
+            -DBREEZLY_BUILD_SHARED=ON \
             -DBREEZLY_BUILD_EXAMPLES=ON \
             -DBREEZLY_BUILD_BENCHMARKS=ON
 
@@ -138,11 +214,23 @@ jobs:
       - name: Test
         run: ctest --test-dir build --output-on-failure --parallel
 
+      - name: Verify strict Mach-O symbol isolation (40 _bt_* symbols only)
+        run: |
+          LIB="$(find build -maxdepth 2 -name 'libbreezly_c.*.dylib' | head -n 1)"
+          test -n "$LIB"
+          SYMS="$(nm -gU "$LIB" | awk '{ print $3 }' | sort)"
+          echo "$SYMS"
+          COUNT="$(echo "$SYMS" | wc -l)"
+          echo "Exported Mach-O symbol count: $COUNT"
+          test "$COUNT" -eq 40
+          BAD="$(echo "$SYMS" | grep -v '^_bt_' || true)"
+          test -z "$BAD"
+
       - name: Run budgeted provider example
         run: ./build/breezly_budgeted_provider_example
 
   windows:
-    name: Windows (MSVC Release)
+    name: Windows (MSVC Release + Shared C ABI)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v5
@@ -151,6 +239,7 @@ jobs:
         run: |
           cmake -B build `
             -DBUILD_TESTING=ON `
+            -DBREEZLY_BUILD_SHARED=ON `
             -DBREEZLY_BUILD_EXAMPLES=ON `
             -DBREEZLY_BUILD_BENCHMARKS=ON
 

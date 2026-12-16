@@ -99,3 +99,14 @@ cleanup:
   `bt_stream_create()` (sessions and streams snapshot rules on creation).
 - **Single-threaded:** `bt_stream_push()`, `bt_stream_finish()`, `bt_stream_cancel()` on a single
   `bt_stream_t*` handle (use `bt_cancel_token_cancel()` from another thread for async cancellation).
+
+## Shared Library & Symbol Isolation (`Breezly::CShared`)
+
+Enable `-DBREEZLY_BUILD_SHARED=ON` to build `libbreezly_c.so` / `libbreezly_c.dylib` /
+`breezly_c.dll` (CMake target `Breezly::CShared`, `SOVERSION 0` during `0.x`):
+
+- **Linux / Android (ELF):** links with `--version-script=bindings/c/breezly_c.version` and
+  `--exclude-libs,ALL`, exporting strictly the 40 public `bt_*` symbols.
+- **macOS / Apple (Mach-O):** links with `-exported_symbols_list` (`bindings/c/breezly_c.exports`).
+- **Windows (DLL):** defines `BREEZLY_C_SHARED` automatically via `Breezly::CShared` (import
+  library named `breezly_c_dll.lib` to avoid colliding with static `breezly_c.lib`).

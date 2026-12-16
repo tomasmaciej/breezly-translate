@@ -1,11 +1,14 @@
 cmake_minimum_required(VERSION 3.24)
-project(Breezly VERSION 0.8.0 LANGUAGES C CXX)
+project(Breezly VERSION 0.1.0 LANGUAGES C CXX)
 
 include(GNUInstallDirs)
+include(CMakePackageConfigHelpers)
 
 option(BREEZLY_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 option(BREEZLY_ENABLE_TSAN "Enable ThreadSanitizer (GCC/Clang)" OFF)
 option(BREEZLY_BUILD_C_API "Build C ABI bindings" ON)
+option(BREEZLY_BUILD_SHARED "Build shared C11 ABI library (Breezly::CShared)" OFF)
+option(BREEZLY_INSTALL "Generate install rules, CMake config, and pkg-config files" ${PROJECT_IS_TOP_LEVEL})
 option(BREEZLY_BUILD_BERGAMOT_ENGINE "Build Mozilla Bergamot engine adapter" ON)
 option(BREEZLY_BUILD_MLKIT_ENGINE "Build Google ML Kit engine adapter" ON)
 if(ANDROID)
@@ -197,7 +200,7 @@ if(BREEZLY_BUILD_MLKIT_ENGINE)
     if(BREEZLY_MLKIT_ANDROID_JNI)
         if(NOT ANDROID)
             find_package(JNI REQUIRED)
-            target_include_directories(breezly_mlkit PUBLIC ${JNI_INCLUDE_DIRS})
+            target_include_directories(breezly_mlkit PUBLIC "$<BUILD_INTERFACE:${JNI_INCLUDE_DIRS}>")
         endif()
         target_sources(breezly_mlkit PRIVATE
             engines/mlkit/platforms/android/mlkit_android_jni_bridge.cpp
@@ -228,6 +231,10 @@ if(BREEZLY_BUILD_MLKIT_ENGINE)
     endif()
 endif()
 
+if(BREEZLY_BUILD_SHARED AND NOT BREEZLY_BUILD_C_API)
+    message(FATAL_ERROR "BREEZLY_BUILD_SHARED requires BREEZLY_BUILD_C_API=ON")
+endif()
+
 if(BREEZLY_BUILD_C_API)
     add_library(breezly_c STATIC
         bindings/c/breezly_c.cpp
@@ -240,6 +247,50 @@ if(BREEZLY_BUILD_C_API)
     target_link_libraries(breezly_c PUBLIC Breezly::Core)
     set_target_properties(breezly_c PROPERTIES POSITION_INDEPENDENT_CODE ON)
     breezly_warnings(breezly_c)
+
+    if(BREEZLY_BUILD_SHARED)
+        add_library(breezly_c_shared SHARED
+            bindings/c/breezly_c.cpp
+        )
+        add_library(Breezly::CShared ALIAS breezly_c_shared)
+        target_include_directories(breezly_c_shared PUBLIC
+            "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/bindings/c>"
+            "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>"
+        )
+        target_link_libraries(breezly_c_shared PRIVATE Breezly::Core)
+        target_compile_definitions(breezly_c_shared
+            PRIVATE BREEZLY_C_EXPORTS
+            PUBLIC BREEZLY_C_SHARED
+        )
+        set_target_properties(breezly_c_shared PROPERTIES
+            OUTPUT_NAME breezly_c
+            VERSION ${PROJECT_VERSION}
+            SOVERSION ${PROJECT_VERSION_MAJOR}
+            C_VISIBILITY_PRESET hidden
+            CXX_VISIBILITY_PRESET hidden
+            VISIBILITY_INLINES_HIDDEN ON
+        )
+        if(WIN32)
+            # Prevent import library name collision with static breezly_c.lib on Windows.
+            set_target_properties(breezly_c_shared PROPERTIES ARCHIVE_OUTPUT_NAME breezly_c_dll)
+        elseif(APPLE)
+            target_link_options(breezly_c_shared PRIVATE
+                "-Wl,-exported_symbols_list,${CMAKE_CURRENT_SOURCE_DIR}/bindings/c/breezly_c.exports"
+            )
+            set_target_properties(breezly_c_shared PROPERTIES
+                LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bindings/c/breezly_c.exports"
+            )
+        elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+            target_link_options(breezly_c_shared PRIVATE
+                "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/bindings/c/breezly_c.version"
+                "-Wl,--exclude-libs,ALL"
+            )
+            set_target_properties(breezly_c_shared PROPERTIES
+                LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/bindings/c/breezly_c.version"
+            )
+        endif()
+        breezly_warnings(breezly_c_shared)
+    endif()
 endif()
 
 if(PROJECT_IS_TOP_LEVEL)
@@ -343,6 +394,19 @@ if(BUILD_TESTING)
             add_test(NAME breezly_c_api_${test_name} COMMAND breezly_c_api_tests ${test_name})
             set_tests_properties(breezly_c_api_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()
+
+        if(BREEZLY_BUILD_SHARED)
+            add_executable(breezly_c_shared_tests tests/c_api_tests.c)
+            target_compile_features(breezly_c_shared_tests PRIVATE c_std_11)
+            target_link_libraries(breezly_c_shared_tests PRIVATE Breezly::CShared)
+            breezly_warnings(breezly_c_shared_tests)
+            foreach(test_name IN ITEMS basic_and_version glossary_and_placeholders
+                    streaming_and_cancellation)
+                add_test(NAME breezly_c_shared_${test_name}
+                         COMMAND breezly_c_shared_tests ${test_name})
+                set_tests_properties(breezly_c_shared_${test_name} PROPERTIES TIMEOUT 20)
+            endforeach()
+        endif()
     endif()
 endif()
 
@@ -365,6 +429,117 @@ if(BREEZLY_BUILD_EXAMPLES)
         add_executable(breezly_bergamot_cli examples/bergamot_cli.cpp)
         target_link_libraries(breezly_bergamot_cli PRIVATE Breezly::Bergamot)
         breezly_warnings(breezly_bergamot_cli)
+    endif()
+endif()
+
+if(BREEZLY_INSTALL)
+    set(_breezly_install_targets breezly)
+    set(_breezly_install_engine_headers OFF)
+
+    if(BREEZLY_BUILD_BERGAMOT_ENGINE OR BREEZLY_BUILD_MLKIT_ENGINE)
+        list(APPEND _breezly_install_targets breezly_engine_common)
+        set(_breezly_install_engine_headers ON)
+    endif()
+    if(BREEZLY_BUILD_BERGAMOT_ENGINE)
+        if(BREEZLY_BERGAMOT_SDK_DIR)
+            message(STATUS
+                "BREEZLY_INSTALL: skipping export of breezly_bergamot when linked against "
+                "in-tree BREEZLY_BERGAMOT_SDK_DIR")
+        else()
+            list(APPEND _breezly_install_targets breezly_bergamot)
+        endif()
+    endif()
+    if(BREEZLY_BUILD_MLKIT_ENGINE)
+        list(APPEND _breezly_install_targets breezly_mlkit)
+    endif()
+    if(BREEZLY_BUILD_C_API)
+        list(APPEND _breezly_install_targets breezly_c)
+        if(BREEZLY_BUILD_SHARED)
+            list(APPEND _breezly_install_targets breezly_c_shared)
+        endif()
+    endif()
+
+    set_target_properties(breezly PROPERTIES EXPORT_NAME Core)
+    if(TARGET breezly_engine_common)
+        set_target_properties(breezly_engine_common PROPERTIES EXPORT_NAME EngineCommon)
+    endif()
+    if(TARGET breezly_bergamot)
+        set_target_properties(breezly_bergamot PROPERTIES EXPORT_NAME Bergamot)
+    endif()
+    if(TARGET breezly_mlkit)
+        set_target_properties(breezly_mlkit PROPERTIES EXPORT_NAME MlKit)
+    endif()
+    if(TARGET breezly_c)
+        set_target_properties(breezly_c PROPERTIES EXPORT_NAME C)
+    endif()
+    if(TARGET breezly_c_shared)
+        set_target_properties(breezly_c_shared PROPERTIES EXPORT_NAME CShared)
+    endif()
+
+    install(TARGETS ${_breezly_install_targets}
+        EXPORT BreezlyTargets
+        ARCHIVE DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        LIBRARY DESTINATION "${CMAKE_INSTALL_LIBDIR}"
+        RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
+    )
+
+    install(DIRECTORY src/breezly
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+        FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h"
+    )
+    if(_breezly_install_engine_headers)
+        install(DIRECTORY engines/include/breezly
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+            FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h"
+        )
+    endif()
+    if(BREEZLY_BUILD_C_API)
+        install(FILES bindings/c/breezly.h
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+        )
+    endif()
+
+    install(EXPORT BreezlyTargets
+        FILE BreezlyTargets.cmake
+        NAMESPACE Breezly::
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Breezly"
+    )
+
+    configure_package_config_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BreezlyConfig.cmake.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/BreezlyConfig.cmake"
+        INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Breezly"
+    )
+    write_basic_package_version_file(
+        "${CMAKE_CURRENT_BINARY_DIR}/BreezlyConfigVersion.cmake"
+        VERSION ${PROJECT_VERSION}
+        COMPATIBILITY SameMajorVersion
+    )
+    install(FILES
+        "${CMAKE_CURRENT_BINARY_DIR}/BreezlyConfig.cmake"
+        "${CMAKE_CURRENT_BINARY_DIR}/BreezlyConfigVersion.cmake"
+        DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Breezly"
+    )
+
+    if(BREEZLY_BUILD_C_API AND BREEZLY_BUILD_SHARED)
+        file(RELATIVE_PATH _breezly_pc_rel_prefix
+            "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+            "${CMAKE_INSTALL_PREFIX}"
+        )
+        string(REGEX REPLACE "/$" "" _breezly_pc_rel_prefix "${_breezly_pc_rel_prefix}")
+        if(WIN32)
+            set(_breezly_pc_cflags_extra " -DBREEZLY_C_SHARED")
+        else()
+            set(_breezly_pc_cflags_extra "")
+        endif()
+        configure_file(
+            "${CMAKE_CURRENT_SOURCE_DIR}/cmake/breezly_c.pc.in"
+            "${CMAKE_CURRENT_BINARY_DIR}/breezly_c.pc"
+            @ONLY
+        )
+        install(FILES "${CMAKE_CURRENT_BINARY_DIR}/breezly_c.pc"
+            DESTINATION "${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+        )
     endif()
 endif()
 

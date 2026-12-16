@@ -79,6 +79,7 @@ if (res) {
 - [C11 ABI Guide](docs/C_API.md) — `bindings/c/breezly.h` lifecycle, custom C engines, and concurrency rules.
 - [Mozilla Bergamot Backend](docs/BERGAMOT.md) — offline desktop NMT setup, BLAS requirements, CLI, and third-party notices.
 - [Google ML Kit Mobile Bridges](docs/MLKIT.md) — Android JNI/Kotlin and iOS Objective-C++/Swift integration.
+- [Changelog](CHANGELOG.md) — release history and versioning.
 
 ## License
 

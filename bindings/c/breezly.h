@@ -22,7 +22,7 @@ extern "C" {
 #endif
 
 #define BT_VERSION_MAJOR 0
-#define BT_VERSION_MINOR 8
+#define BT_VERSION_MINOR 1
 #define BT_VERSION_PATCH 0
 
 typedef enum bt_status {
