@@ -79,3 +79,10 @@ if (res) {
 - [C11 ABI Guide](docs/C_API.md) — `bindings/c/breezly.h` lifecycle, custom C engines, and concurrency rules.
 - [Mozilla Bergamot Backend](docs/BERGAMOT.md) — offline desktop NMT setup, BLAS requirements, CLI, and third-party notices.
 - [Google ML Kit Mobile Bridges](docs/MLKIT.md) — Android JNI/Kotlin and iOS Objective-C++/Swift integration.
+
+## License
+
+This repository is licensed under the terms in [`LICENSE`](LICENSE). Optional third-party backends
+(Mozilla Bergamot SDK, Firefox Translations models, OpenBLAS, and Google ML Kit) are not bundled in
+this repository; see [`docs/BERGAMOT.md`](docs/BERGAMOT.md) and [`docs/MLKIT.md`](docs/MLKIT.md)
+for third-party distribution notices when shipping binaries that link them.
