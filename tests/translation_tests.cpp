@@ -168,7 +168,7 @@ void lease_move() {
     CHECK(!lease);
     CHECK(provider.acquire(engine, desc.value()));
 }
-void concurrency() {
+void test_concurrency() {
     auto engine = std::make_shared<MockEngine>();
     engine->state->on_translate = [](const auto& req, auto) -> Result<EngineTranslationResult> {
         std::this_thread::sleep_for(2ms);
@@ -283,7 +283,7 @@ int main(int argc, char** argv) {
         {"switch_model", switch_model},
         {"lease_lifetime", lease_lifetime},
         {"lease_move", lease_move},
-        {"concurrency", concurrency},
+        {"concurrency", test_concurrency},
         {"waiting_cancel", waiting_cancel},
         {"retry_failure", retry_failure},
         {"output_validation", output_validation},
