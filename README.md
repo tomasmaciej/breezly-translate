@@ -1,0 +1,81 @@
+# breezly-translate
+
+Engine-agnostic C++20 / C11 translation pipeline built for games, desktop apps, and mobile clients
+that need deterministic resource management, safe cancellation, and consistent text protection
+across different translation backends.
+
+## Key Features
+
+- **Engine-agnostic core (`Breezly::Core`):** no mandatory third-party dependencies — plug in
+  Mozilla Bergamot on desktop, Google ML Kit on Android/iOS, or your own native/HTTP backend.
+- **Game & UI text pipeline:** placeholder protection (`{hero}`, `%s`, URLs, HTML tags, inline
+  code), Trie-accelerated glossary enforcement, automatic script/trigram language detection,
+  bounded LRU translation cache, sessions, and sentence-buffered streaming.
+- **Pluggable model lifecycle (`IModelProvider`):** separates translation logic from memory
+  budgeting, eviction, and concurrency policy; models unload deterministically when leases drop.
+- **C11 ABI (`Breezly::C`):** opaque handles, explicit cleanup, and custom C engine callbacks for
+  FFI from Rust, Swift, C#, Godot, Unity, or Unreal.
+
+## Quick Start
+
+Requires CMake >= 3.24, Ninja, and a C++20 compiler (GCC 12+, Clang 16+, AppleClang 15+, or MSVC
+19.36+).
+
+```bash
+cmake --preset debug
+cmake --build --preset debug
+ctest --preset debug --output-on-failure
+```
+
+To build with examples (`breezly_budgeted_provider_example`, `breezly_bergamot_cli`):
+
+```bash
+cmake -B build/examples -G Ninja -DBREEZLY_BUILD_EXAMPLES=ON
+cmake --build build/examples
+./build/examples/breezly_budgeted_provider_example
+```
+
+## Minimal C++20 Example
+
+```cpp
+#include <iostream>
+#include <memory>
+
+#include "breezly/cache/translation_cache.hpp"
+#include "breezly/translator.hpp"
+
+// Plug in BergamotEngine, MlKitEngine, or any custom ITranslationEngine:
+std::shared_ptr<breezly::ITranslationEngine> engine = /* ... */;
+auto cache = std::make_shared<breezly::TranslationCache>();
+breezly::Translator translator(engine, breezly::TranslatorConfig{}, {}, cache);
+
+auto glossary = std::make_shared<breezly::Glossary>(breezly::LanguagePair{"en", "pl"});
+(void)glossary->add_rule("HP", "PŻ");
+
+breezly::TranslationOptions opts;
+opts.glossary = glossary;
+opts.placeholder_protection = breezly::PlaceholderProtectionOptions{};
+
+auto res = translator.translate({"Player {hero} restored 50 HP!", {"en", "pl"}, opts});
+if (res) {
+    std::cout << res.value().text << '\n';
+}
+```
+
+## Optional Backends & Dependency Footprint
+
+| Target | Dependencies | Intended Platform |
+| :--- | :--- | :--- |
+| `Breezly::Core` | C++20 stdlib + `Threads` | All platforms |
+| `Breezly::C` | `Breezly::Core` | All platforms (C11 ABI) |
+| `Breezly::Bergamot` | Optional Mozilla Bergamot SDK (Marian NMT, SentencePiece, PCRE2, BLAS/OpenBLAS/Accelerate) | Desktop (Linux, macOS, Windows) |
+| `Breezly::MlKit` | Optional Android JNI/Kotlin or iOS Obj-C++/Swift bridge + Google ML Kit SDK | Mobile (Android, iOS) |
+
+## Documentation
+
+- [Architecture, Build & Testing](docs/ARCHITECTURE.md) — CMake targets, presets, error model, sanitizers, and benchmarks.
+- [Translation Pipeline](docs/PIPELINE.md) — language detection, placeholders, glossaries, LRU cache, sessions, and streaming.
+- [Model Providers & Memory Control](docs/PROVIDERS.md) — `IModelProvider`, `ModelLease`, memory hints, and multi-slot LRU example.
+- [C11 ABI Guide](docs/C_API.md) — `bindings/c/breezly.h` lifecycle, custom C engines, and concurrency rules.
+- [Mozilla Bergamot Backend](docs/BERGAMOT.md) — offline desktop NMT setup, BLAS requirements, CLI, and third-party notices.
+- [Google ML Kit Mobile Bridges](docs/MLKIT.md) — Android JNI/Kotlin and iOS Objective-C++/Swift integration.
