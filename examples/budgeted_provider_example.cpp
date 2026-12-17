@@ -189,9 +189,9 @@ class BudgetedLruModelProvider final : public IModelProvider {
                 lock.lock();
                 if (!loaded || !loaded.value() || stop.stop_requested()) {
                     EvictedModel discard;
-                    if (auto slot_it = state_->slots.find(key); slot_it != state_->slots.end()) {
-                        discard.engine = std::move(slot_it->second.engine);
-                        state_->slots.erase(slot_it);
+                    if (auto erase_it = state_->slots.find(key); erase_it != state_->slots.end()) {
+                        discard.engine = std::move(erase_it->second.engine);
+                        state_->slots.erase(erase_it);
                     }
                     if (loaded) {
                         discard.model = std::move(loaded).value();

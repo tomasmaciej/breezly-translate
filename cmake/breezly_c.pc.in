@@ -7,5 +7,4 @@ Name: breezly_c
 Description: Engine-agnostic C11 translation pipeline ABI (breezly-translate)
 Version: @PROJECT_VERSION@
 Libs: -L${libdir} -l@_breezly_pc_lib_name@
-Libs.private:@_breezly_pc_libs_private@
 Cflags: -I${includedir}@_breezly_pc_cflags_extra@

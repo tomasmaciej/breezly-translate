@@ -207,13 +207,24 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 def version_key(ver_str: str) -> tuple:
-    parts = []
-    for tok in re.split(r"[.\-_+]", ver_str):
-        if tok.isdigit():
-            parts.append((0, int(tok), ""))
-        else:
-            parts.append((1, 0, tok))
-    return tuple(parts)
+    main_part, sep, pre_part = ver_str.partition("-")
+    main_tokens = tuple(
+        (1, int(tok), "") if tok.isdigit() else (0, 0, tok)
+        for tok in re.split(r"[._+]", main_part)
+        if tok
+    )
+    # Stable releases (no '-' pre-release suffix) sort higher than pre-releases.
+    is_release = 0 if sep else 1
+    pre_tokens = (
+        tuple(
+            (1, int(tok), "") if tok.isdigit() else (0, 0, tok)
+            for tok in re.split(r"[.\-_+]", pre_part)
+            if tok
+        )
+        if sep
+        else ()
+    )
+    return (main_tokens, is_release, pre_tokens)
 
 registry_path = models_dir / ".models.json"
 fetch_to_file(registry_url, registry_path, MAX_REGISTRY_BYTES)
@@ -256,21 +267,23 @@ def pick_candidate(direction: str, candidates: list[dict], pref_arch: str) -> di
 
     return max(candidates, key=score)
 
-def verify_metadata(path: Path, file_meta: dict, compressed: bool) -> None:
-    expected_sha = str(file_meta.get("sha256", "")).strip().lower()
-    if expected_sha and not compressed:
-        actual_sha = sha256_file(path)
-        if actual_sha != expected_sha:
-            raise RuntimeError(
-                f"SHA-256 mismatch for {path.name}: expected {expected_sha}, got {actual_sha}"
-            )
-    expected_size = file_meta.get("size")
-    if isinstance(expected_size, int) and expected_size > 0:
-        actual_size = path.stat().st_size
-        if compressed and actual_size != expected_size:
-            raise RuntimeError(
-                f"Downloaded size mismatch for {path.name}: expected {expected_size}, got {actual_size}"
-            )
+def verify_metadata(path: Path, file_meta: dict, *, check_size: bool, check_sha: bool) -> None:
+    if check_size:
+        expected_size = file_meta.get("size")
+        if isinstance(expected_size, int) and expected_size > 0:
+            actual_size = path.stat().st_size
+            if actual_size != expected_size:
+                raise RuntimeError(
+                    f"Downloaded size mismatch for {path.name}: expected {expected_size}, got {actual_size}"
+                )
+    if check_sha:
+        expected_sha = str(file_meta.get("sha256", "")).strip().lower()
+        if expected_sha:
+            actual_sha = sha256_file(path)
+            if actual_sha != expected_sha:
+                raise RuntimeError(
+                    f"SHA-256 mismatch for {path.name}: expected {expected_sha}, got {actual_sha}"
+                )
 
 def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
     rel_path = str(file_meta["path"]).lstrip("/")
@@ -283,8 +296,17 @@ def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
     out_path = dest_dir / out_name
 
     expected_sha = str(file_meta.get("sha256", "")).strip().lower()
-    if out_path.exists() and out_path.stat().st_size > 0:
-        if not expected_sha or sha256_file(out_path) == expected_sha:
+    expected_size = file_meta.get("size")
+    if out_path.exists():
+        cached_size = out_path.stat().st_size
+        size_ok = (
+            cached_size == expected_size
+            if (not filename.endswith(".gz") and isinstance(expected_size, int) and expected_size > 0)
+            else cached_size > 1024
+        )
+        if (expected_sha and sha256_file(out_path) == expected_sha) or (
+            not expected_sha and size_ok
+        ):
             print(f"    [cached] {out_path.relative_to(models_dir).as_posix()}")
             return out_path
 
@@ -292,7 +314,9 @@ def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
     out_tmp = dest_dir / (out_name + ".tmp")
     try:
         fetch_to_file(url, dl_path, MAX_DOWNLOAD_BYTES)
-        verify_metadata(dl_path, file_meta, compressed=filename.endswith(".gz"))
+        verify_metadata(
+            dl_path, file_meta, check_size=True, check_sha=not filename.endswith(".gz")
+        )
         if filename.endswith(".gz"):
             with dl_path.open("rb") as fh:
                 magic = fh.read(2)
@@ -304,7 +328,7 @@ def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
                 )
             if decompressed == 0:
                 raise RuntimeError(f"Decompressed file {out_name} is empty")
-            verify_metadata(out_tmp, file_meta, compressed=False)
+            verify_metadata(out_tmp, file_meta, check_size=False, check_sha=True)
             out_tmp.replace(out_path)
         else:
             if dl_path.stat().st_size == 0:

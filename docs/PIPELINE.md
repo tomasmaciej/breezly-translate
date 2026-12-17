@@ -9,7 +9,9 @@ Every `Translator::translate()` call runs a deterministic pipeline around the ac
 2. **Language resolution & auto-detection:** normalizes BCP-47 tags via `LanguageRegistry`
    (resolving aliases like `zh-TW` → `zh-Hant`). If `source` is `"auto"`, runs
    `ILanguageDetector` (built-in Unicode script + Latin trigram heuristic detector for common
-   languages, or a custom implementation).
+   languages, or a custom implementation; note that unsupported languages sharing a non-Latin
+   script such as Bulgarian/Serbian Cyrillic or Persian Arabic map to the primary script heuristic
+   unless filtered via `allowed_languages` or handled by a custom detector).
 3. **Text protection:**
    - **Placeholder protection** masks braced variables (`{hero}`, `{0}`, `{count:d}`, `{{count}}`),
      printf specifiers (`%s`, `%1$d`, `%02x`, `%.2f`), uppercase/underscored IDs (`NPC_001`),
@@ -56,6 +58,9 @@ auto tail  = stream.finish();
 
 - `SentenceBuffer` segments incoming UTF-8 chunks across sentence boundaries (handling decimal
   numbers, common abbreviations, Unicode lowercase after ellipsis, CJK punctuation with chunk
-  invariance, and UTF-8 codepoint boundaries) up to `StreamOptions::max_buffer_bytes`.
+  invariance, and UTF-8 codepoint boundaries) up to `StreamOptions::max_buffer_bytes`. To keep
+  closing quotes (such as `」`) attached across chunk boundaries, a trailing CJK sentence
+  terminator at the very end of a chunk is held until the next byte arrives or `finish()` is
+  called.
 - Calling `stream.cancel()` or triggering `std::stop_token` transitions the stream cleanly to
   `cancelled`.

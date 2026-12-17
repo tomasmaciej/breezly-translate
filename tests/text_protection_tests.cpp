@@ -295,6 +295,34 @@ void placeholder_printf_positional_double_brace_and_scaling() {
     auto prose_prot = protector.protect(prose);
     CHECK(prose_prot && prose_prot.value().spans.empty());
 
+    // R2-08: escaped "%%" immediately before "%s" / "%d" must still protect the specifier
+    {
+        const std::string esc_in = "Rate %%%s and 100%%%d done";
+        auto esc_prot = protector.protect(esc_in);
+        CHECK(esc_prot && esc_prot.value().spans.size() == 2);
+        CHECK(esc_prot.value().spans[0].original == "%s");
+        CHECK(esc_prot.value().spans[1].original == "%d");
+        auto esc_rest = protector.restore(esc_prot.value().text, esc_prot.value().spans);
+        CHECK(esc_rest && esc_rest.value() == esc_in);
+    }
+
+    // N2: 1-byte prefix overlap ("__BREEZLY_PH__BREEZLY_PH_0__ {hero}") must not collide
+    {
+        const std::string ov = "__BREEZLY_PH__BREEZLY_PH_0__ {hero}";
+        auto ov_prot = protector.protect(ov);
+        CHECK(ov_prot && ov_prot.value().spans.size() == 1);
+        CHECK(ov_prot.value().spans[0].token == "__BREEZLY_PH_1__");
+        auto ov_rest = protector.restore(ov_prot.value().text, ov_prot.value().spans);
+        CHECK(ov_rest && ov_rest.value() == ov);
+
+        const std::string adj = "__BREEZLY_PH_0__BREEZLY_PH_1__ {hero}";
+        auto adj_prot = protector.protect(adj);
+        CHECK(adj_prot && adj_prot.value().spans.size() == 1);
+        CHECK(adj_prot.value().spans[0].token == "__BREEZLY_PH_2__");
+        auto adj_rest = protector.restore(adj_prot.value().text, adj_prot.value().spans);
+        CHECK(adj_rest && adj_rest.value() == adj);
+    }
+
     auto url_prot = protector.protect("Visit HTTPS://Example.COM/wiki.");
     CHECK(url_prot && url_prot.value().spans.size() == 1);
     CHECK(url_prot.value().spans[0].original == "HTTPS://Example.COM/wiki");
@@ -341,6 +369,13 @@ void glossary_skip_boundary_and_multibyte_longest_match() {
     CHECK(m_col && m_col.value().text == "__BREEZLY_GLOSSARY_0__ __BREEZLY_GLOSSARY_1__");
     auto r_col = g_col.restore_after_translation(m_col.value().text, m_col.value().replacements);
     CHECK(r_col && r_col.value() == "__BREEZLY_GLOSSARY_0__ PŻ");
+
+    // N2: 1-byte prefix overlap in glossary ("__BREEZLY_GLOSSARY__BREEZLY_GLOSSARY_0__ HP")
+    auto m_ov = g_col.apply_before_translation("__BREEZLY_GLOSSARY__BREEZLY_GLOSSARY_0__ HP");
+    CHECK(m_ov &&
+          m_ov.value().text == "__BREEZLY_GLOSSARY__BREEZLY_GLOSSARY_0__ __BREEZLY_GLOSSARY_1__");
+    auto r_ov = g_col.restore_after_translation(m_ov.value().text, m_ov.value().replacements);
+    CHECK(r_ov && r_ov.value() == "__BREEZLY_GLOSSARY__BREEZLY_GLOSSARY_0__ PŻ");
 }
 
 }  // namespace

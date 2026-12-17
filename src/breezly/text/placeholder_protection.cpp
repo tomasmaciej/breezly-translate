@@ -222,11 +222,23 @@ bool matches_printf_token(std::string_view text, std::size_t pos, std::size_t& o
     if (text[pos] != '%') {
         return false;
     }
-    // Avoid matching inside escaped "%%" or immediately after alphanumerics (e.g. "50%off").
+    // Count preceding '%' characters: an odd count means this '%' is the second half of an
+    // escaped "%%", whereas an even count (0, 2, ...) allows matching e.g. "%%%s".
     if (pos > 0) {
-        const char prev = text[pos - 1];
-        if (prev == '%' || is_ascii_alpha(prev) || is_ascii_digit(prev)) {
+        std::size_t prev_percents = 0;
+        std::size_t k = pos;
+        while (k > 0 && text[k - 1] == '%') {
+            ++prev_percents;
+            --k;
+        }
+        if ((prev_percents % 2) == 1) {
             return false;
+        }
+        if (prev_percents == 0) {
+            const char prev = text[pos - 1];
+            if (is_ascii_alpha(prev) || is_ascii_digit(prev)) {
+                return false;
+            }
         }
     }
     std::size_t end = pos + 1;
@@ -498,8 +510,13 @@ void collect_existing_token_ids(std::string_view sv, std::unordered_set<std::siz
             if (ec == std::errc{} && ptr == sv.data() + num_end) {
                 used_ids.insert(id);
             }
+            // Resume at num_end (start of "__") so overlapping "__BREEZLY_PH_0__BREEZLY_PH_1__"
+            // is still scanned.
+            p = num_end;
+        } else {
+            // Advance by 1 so overlapping "__BREEZLY_PH__BREEZLY_PH_0__" is never skipped.
+            p = p + 1;
         }
-        p = num_start;
     }
 }
 
@@ -598,6 +615,12 @@ Result<ProtectedText> PlaceholderProtector::protect(
         if (options_.protect_braced_variables && matches_braced_variable(text, i, len)) {
             emit_span(text.substr(i, len), PlaceholderKind::braced_variable);
             i += len;
+            continue;
+        }
+        if (options_.protect_printf_tokens && text[i] == '%' && i + 1 < text.size() &&
+            text[i + 1] == '%') {
+            out.append("%%");
+            i += 2;
             continue;
         }
         if (options_.protect_printf_tokens && matches_printf_token(text, i, len)) {

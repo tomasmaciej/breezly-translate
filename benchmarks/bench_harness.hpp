@@ -129,7 +129,8 @@ inline void print_table(const std::vector<BenchmarkResult>& results) {
 inline std::string escape_json_string(std::string_view input) {
     std::string out;
     out.reserve(input.size());
-    for (unsigned char c : input) {
+    for (char ch : input) {
+        const auto c = static_cast<unsigned char>(ch);
         switch (c) {
             case '"':
                 out.append("\\\"");

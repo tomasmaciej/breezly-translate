@@ -572,17 +572,10 @@ if(BREEZLY_INSTALL)
         endif()
         if(WIN32)
             set(_breezly_pc_lib_name "breezly_c_dll")
-            set(_breezly_pc_libs_private "")
-            set(_breezly_pc_cflags_extra " -DBREEZLY_C_SHARED")
-        elseif(APPLE)
-            set(_breezly_pc_lib_name "breezly_c")
-            set(_breezly_pc_libs_private "")
-            set(_breezly_pc_cflags_extra "")
         else()
             set(_breezly_pc_lib_name "breezly_c")
-            set(_breezly_pc_libs_private " -lpthread")
-            set(_breezly_pc_cflags_extra "")
         endif()
+        set(_breezly_pc_cflags_extra " -DBREEZLY_C_SHARED")
         configure_file(
             "${CMAKE_CURRENT_SOURCE_DIR}/cmake/breezly_c.pc.in"
             "${CMAKE_CURRENT_BINARY_DIR}/breezly_c.pc"

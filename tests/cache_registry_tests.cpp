@@ -184,6 +184,20 @@ void language_registry_and_aliases() {
     CHECK(rev_reg.register_alias("pol", "pl"));
     CHECK(rev_reg.supports_pair({"en", "pl"}));
     CHECK(rev_reg.supports_pair({"en", "pol"}));
+
+    // R2-04 & N6: chained aliases rewritten, self-pairs dropped, reserved 'auto' rejected
+    LanguageRegistry chain_reg;
+    CHECK(chain_reg.register_alias("polish", "pol"));
+    CHECK(chain_reg.register_pair({"en", "pol"}));
+    CHECK(chain_reg.register_pair({"pol", "pl"}));
+    CHECK(chain_reg.register_alias("pol", "pl"));
+    auto resolved_chain = chain_reg.resolve_tag("polish");
+    CHECK(resolved_chain && resolved_chain.value() == "pl");
+    CHECK(chain_reg.has_language("polish"));
+    CHECK(chain_reg.supports_pair({"en", "polish"}));
+    CHECK(!chain_reg.supports_pair({"pl", "pl"}));
+    expect_error(chain_reg.register_alias("auto", "en"), TranslationErrorCode::invalid_argument);
+    expect_error(chain_reg.register_alias("AUTO", "en"), TranslationErrorCode::invalid_argument);
 }
 
 void cache_no_poisoning() {

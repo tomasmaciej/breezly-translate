@@ -466,7 +466,8 @@ void mlkit_custom_id_and_manifest_hardening() {
     // Script preservation in to_mlkit_language_code()
     CHECK(to_mlkit_language_code("en-US") == "en");
     CHECK(to_mlkit_language_code("zh-Hant-TW") == "zh-Hant");
-    CHECK(to_mlkit_language_code("zh-Hans") == "zh-Hans");
+    CHECK(to_mlkit_language_code("zh-Hans") == "zh");
+    CHECK(to_mlkit_language_code("zh-Hans-CN") == "zh");
 
     // Custom engine_id is preserved on C bridge errors instead of hardcoded "google_mlkit"
     CMlKitCtx ctx;
@@ -1025,6 +1026,31 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         auto eng = MlKitEngine::create(bridge).value();
         Translator tr(eng);
         expect_error(tr.translate({"Hi", {"en", "pl"}}), TranslationErrorCode::internal_error);
+    }
+
+    // R2-02 / N5: C-callback ML Kit bridge stays consistent for zh-Hans <-> zh without override
+    {
+        MlKitCBridgeVtable vt{};
+        vt.supports_language = [](void*, const char* code) -> bool {
+            return std::strcmp(code, "en") == 0 || std::strcmp(code, "zh") == 0;
+        };
+        vt.model_status = [](void*, const char*, const char*) -> int { return 0; };
+        vt.translate = [](void*, const char*, const char*, const char*, size_t, char*, size_t,
+                          size_t*) -> int { return 0; };
+        auto eng = MlKitEngine::create(make_c_mlkit_bridge(vt).value()).value();
+        CHECK(!eng->supports({"zh-Hans", "zh"}));
+        CHECK(!eng->supports({"zh", "zh-Hans"}));
+        CHECK(!eng->supports({"en", "zh-Hant"}));
+        CHECK(eng->supports({"en", "zh-Hans"}));
+    }
+
+    // N4: UTF-8 non-ASCII relative path in ModelManifest parses cleanly
+    {
+        auto parsed = ModelManifest::parse(
+            "[model.utf8]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+            "model = żółć/model.bin\nvocab = żółć/vocab.spm\n",
+            "/tmp/base");
+        CHECK(parsed && parsed.value().entries().size() == 1);
     }
 }
 

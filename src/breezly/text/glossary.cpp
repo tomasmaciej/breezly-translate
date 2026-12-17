@@ -189,8 +189,10 @@ void collect_existing_glossary_ids(std::string_view sv, std::unordered_set<std::
             if (ec == std::errc{} && ptr == sv.data() + num_end) {
                 used_ids.insert(id);
             }
+            p = num_end;
+        } else {
+            p = p + 1;
         }
-        p = num_start;
     }
 }
 

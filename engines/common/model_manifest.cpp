@@ -102,7 +102,8 @@ Result<std::filesystem::path> resolve_path(const std::filesystem::path& base_dir
                                 "Artifact path must not contain control characters",
                                 {}};
     }
-    std::filesystem::path p{std::string(raw)};
+    const std::u8string_view u8_raw(reinterpret_cast<const char8_t*>(raw.data()), raw.size());
+    std::filesystem::path p(u8_raw);
     if (!base_dir.empty()) {
         if (p.is_absolute() || p.has_root_name() || p.has_root_directory()) {
             return TranslationError{TranslationErrorCode::invalid_argument,

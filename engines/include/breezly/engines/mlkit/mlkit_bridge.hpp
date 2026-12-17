@@ -74,8 +74,9 @@ struct MlKitCBridgeVtable {
 [[nodiscard]] Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(
     MlKitCBridgeVtable vtable);
 
-// Maps a canonical BCP 47 tag to its ML Kit code: strips region ("en-US" -> "en") while
-// preserving 4-letter ISO 15924 script subtags ("zh-Hant-TW" -> "zh-Hant").
+// Maps a canonical BCP 47 tag to its ML Kit code: strips region ("en-US" -> "en"), normalizes
+// Simplified Chinese ("zh-Hans", "zh-Hans-CN") to "zh", and preserves other 4-letter ISO 15924
+// script subtags ("zh-Hant-TW" -> "zh-Hant").
 [[nodiscard]] std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag);
 
 }  // namespace breezly::engines

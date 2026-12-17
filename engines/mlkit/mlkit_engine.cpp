@@ -208,10 +208,16 @@ std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
             ? canonical_bcp47_tag.substr(first_dash + 1)
             : canonical_bcp47_tag.substr(first_dash + 1, second_dash - (first_dash + 1));
     // Preserve 4-letter ISO 15924 script subtag (e.g. "zh-Hant-TW" -> "zh-Hant"), strip region.
+    // Google ML Kit's "zh" model represents Simplified Chinese, so normalize "zh-Hans" -> "zh"
+    // here to keep supports() consistent with model_status() across C/Android/iOS bridges.
     if (second_subtag.size() == 4 && is_ascii_alpha(second_subtag[0]) &&
         is_ascii_alpha(second_subtag[1]) && is_ascii_alpha(second_subtag[2]) &&
         is_ascii_alpha(second_subtag[3])) {
-        return std::string(canonical_bcp47_tag.substr(0, first_dash + 1 + 4));
+        std::string with_script(canonical_bcp47_tag.substr(0, first_dash + 1 + 4));
+        if (with_script == "zh-Hans") {
+            return "zh";
+        }
+        return with_script;
     }
     return std::string(canonical_bcp47_tag.substr(0, first_dash));
 }
@@ -232,9 +238,8 @@ Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(MlKitCBridgeVt
         state->vtable.destroy_user_data = destroy_cb;
         return std::shared_ptr<IMlKitPlatformBridge>(std::move(bridge));
     } catch (const std::bad_alloc&) {
-        return TranslationError{TranslationErrorCode::insufficient_memory,
-                                "Failed to allocate ML Kit C bridge",
-                                {}};
+        return TranslationError{
+            TranslationErrorCode::insufficient_memory, "Failed to allocate ML Kit C bridge", {}};
     } catch (...) {
         return TranslationError{TranslationErrorCode::internal_error,
                                 "Unexpected exception while creating ML Kit C bridge",

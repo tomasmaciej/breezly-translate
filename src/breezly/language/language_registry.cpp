@@ -71,17 +71,28 @@ Result<LanguageTag> LanguageRegistry::register_alias(std::string_view alias,
         return TranslationError{
             TranslationErrorCode::invalid_argument, "Language alias must not be empty", {}};
     }
+    const std::string lower_alias = to_lower_ascii(alias);
+    if (lower_alias == "auto") {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Language alias 'auto' is reserved for automatic detection",
+                                {}};
+    }
     auto canonical = register_language(canonical_tag);
     if (!canonical) {
         return std::move(canonical).error();
     }
-    const std::string lower_alias = to_lower_ascii(alias);
     const LanguageTag& target = canonical.value();
     aliases_[lower_alias] = target;
 
     auto norm_alias = normalize_language_tag(alias);
     if (norm_alias && norm_alias.value() != target) {
         const LanguageTag& old_tag = norm_alias.value();
+        // Rewrite chained aliases that previously pointed to old_tag.
+        for (auto& [alias_key, mapped_tag] : aliases_) {
+            if (mapped_tag == old_tag) {
+                mapped_tag = target;
+            }
+        }
         if (languages_.erase(old_tag) > 0) {
             auto dn_it = display_names_.find(old_tag);
             if (dn_it != display_names_.end()) {
@@ -103,7 +114,9 @@ Result<LanguageTag> LanguageRegistry::register_alias(std::string_view alias,
                 old_pair.source == old_tag ? target : old_pair.source,
                 old_pair.target == old_tag ? target : old_pair.target,
             };
-            pairs_.insert(std::move(updated));
+            if (updated.source != updated.target) {
+                pairs_.insert(std::move(updated));
+            }
         }
     }
     return canonical;

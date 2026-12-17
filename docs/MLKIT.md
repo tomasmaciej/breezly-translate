@@ -163,9 +163,10 @@ if (bridge_res) {
 
 ## 3. Language Tag Notes & Licensing
 
-- **Script subtags (`zh-Hant`, `zh-Hans`):** Breezly's `to_mlkit_language_code()` preserves script
-  subtags; both reference bridges try an exact lookup first and fall back to the primary language
-  code (`zh`) when ML Kit only exposes a single model for that language.
+- **Script subtags (`zh-Hant`, `zh-Hans`):** Breezly's `to_mlkit_language_code()` normalizes
+  Simplified Chinese (`zh-Hans`, `zh-Hans-CN`) to ML Kit's `zh` and preserves other 4-letter
+  ISO 15924 script subtags (such as `zh-Hant`). Both reference mobile bridges refuse to silently
+  downgrade `zh-Hant` to Simplified Chinese (`zh`).
 - **Storage footprint:** Each downloaded ML Kit language model takes roughly 30 MB on disk. Use
   `deleteDownloadedLanguage()` (Kotlin/Swift helpers) to prune unused languages.
 - **Terms & notices:** The Breezly repository does not bundle Google ML Kit binaries. Applications

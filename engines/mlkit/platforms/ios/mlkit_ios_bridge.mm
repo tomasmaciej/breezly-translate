@@ -67,9 +67,8 @@ MLKTranslateLanguage resolve_mlkit_language(const char* raw_code) {
         NSString* base = [lower substringToIndex:dash.location];
         NSString* rest = [lower substringFromIndex:(dash.location + 1)];
         const NSRange next_dash = [rest rangeOfString:@"-"];
-        NSString* second = (next_dash.location == NSNotFound)
-                               ? rest
-                               : [rest substringToIndex:next_dash.location];
+        NSString* second =
+            (next_dash.location == NSNotFound) ? rest : [rest substringToIndex:next_dash.location];
         // Strip region subtags (2 letters or 3 digits); do NOT silently strip 4-letter scripts.
         if (second.length == 2 || second.length == 3) {
             return [all member:base];
@@ -160,7 +159,12 @@ struct IosMlKitContext {
             }
 
             lru_list.emplace_front(key, translator);
-            lru_index[key] = lru_list.begin();
+            try {
+                lru_index.emplace(key, lru_list.begin());
+            } catch (...) {
+                lru_list.pop_front();
+                throw;
+            }
             const std::size_t cap =
                 config.max_cached_translators > 0 ? config.max_cached_translators : 1;
             while (lru_list.size() > cap) {
@@ -253,17 +257,38 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
                     return kStatusError;
                 }
 
+                dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                if (!sem) {
+                    return kStatusError;
+                }
+
                 struct DownloadState {
                     std::shared_ptr<DownloadTracker> tracker;
                     std::string src_key;
                     std::string dst_key;
-                    std::atomic<bool> released{false};
+                    std::atomic<bool> src_armed{false};
+                    std::atomic<bool> dst_armed{false};
                     bool succeeded = false;
 
+                    void arm_src() {
+                        tracker->adjust(src_key, +1);
+                        src_armed.store(true, std::memory_order_release);
+                    }
+
+                    void arm_dst() {
+                        tracker->adjust(dst_key, +1);
+                        dst_armed.store(true, std::memory_order_release);
+                    }
+
                     void release_once() noexcept {
-                        if (!released.exchange(true, std::memory_order_acq_rel)) {
+                        if (src_armed.exchange(false, std::memory_order_acq_rel)) {
                             try {
                                 tracker->adjust(src_key, -1);
+                            } catch (...) {
+                            }
+                        }
+                        if (dst_armed.exchange(false, std::memory_order_acq_rel)) {
+                            try {
                                 tracker->adjust(dst_key, -1);
                             } catch (...) {
                             }
@@ -278,32 +303,29 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
                 state->tracker = ctx->downloads;
                 state->src_key = non_english_download_key(src);
                 state->dst_key = non_english_download_key(dst);
-                state->tracker->adjust(state->src_key, +1);
-                state->tracker->adjust(state->dst_key, +1);
-
-                dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                state->arm_src();
+                state->arm_dst();
                 MLKModelDownloadConditions* conditions = [[MLKModelDownloadConditions alloc]
                     initWithAllowsCellularAccess:(require_wifi ? NO : YES)
                      allowsBackgroundDownloading:(ctx->config.allow_background_downloading ? YES
                                                                                            : NO)];
 
                 MLKTranslator* strong_translator = translator;
-                [translator
-                    downloadModelIfNeededWithConditions:conditions
-                                             completion:^(NSError* _Nullable error) {
-                                                 (void)strong_translator;
-                                                 try {
-                                                     @try {
-                                                         state->succeeded = (error == nil);
-                                                     } @catch (NSException*) {
-                                                         state->succeeded = false;
-                                                     }
-                                                 } catch (...) {
-                                                     state->succeeded = false;
-                                                 }
-                                                 state->release_once();
-                                                 dispatch_semaphore_signal(sem);
-                                             }];
+                [translator downloadModelIfNeededWithConditions:conditions
+                                                     completion:^(NSError* _Nullable error) {
+                                                       (void)strong_translator;
+                                                       try {
+                                                           @try {
+                                                               state->succeeded = (error == nil);
+                                                           } @catch (NSException*) {
+                                                               state->succeeded = false;
+                                                           }
+                                                       } catch (...) {
+                                                           state->succeeded = false;
+                                                       }
+                                                       state->release_once();
+                                                       dispatch_semaphore_signal(sem);
+                                                     }];
 
                 const int64_t timeout_ns =
                     static_cast<int64_t>(ctx->config.download_timeout_seconds) * NSEC_PER_SEC;
@@ -365,37 +387,39 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
                     bool succeeded = false;
                     std::string utf8_result;
                 };
-                auto state = std::make_shared<TranslateState>();
                 dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                if (!sem) {
+                    return kStatusError;
+                }
+                auto state = std::make_shared<TranslateState>();
 
                 MLKTranslator* strong_translator = translator;
                 [translator
                     translateText:input
                        completion:^(NSString* _Nullable translated, NSError* _Nullable error) {
-                           (void)strong_translator;
-                           try {
-                               @try {
-                                   if (error == nil && translated != nil) {
-                                       NSData* utf8 =
-                                           [translated dataUsingEncoding:NSUTF8StringEncoding];
-                                       if (utf8 != nil) {
-                                           if (utf8.length > 0 && utf8.bytes != nullptr) {
-                                               state->utf8_result.assign(
-                                                   static_cast<const char*>(utf8.bytes),
-                                                   utf8.length);
-                                           }
-                                           state->succeeded = true;
-                                       }
-                                   }
-                               } @catch (NSException*) {
-                                   state->succeeded = false;
-                                   state->utf8_result.clear();
-                               }
-                           } catch (...) {
-                               state->succeeded = false;
-                               state->utf8_result.clear();
-                           }
-                           dispatch_semaphore_signal(sem);
+                         (void)strong_translator;
+                         try {
+                             @try {
+                                 if (error == nil && translated != nil) {
+                                     NSData* utf8 =
+                                         [translated dataUsingEncoding:NSUTF8StringEncoding];
+                                     if (utf8 != nil) {
+                                         if (utf8.length > 0 && utf8.bytes != nullptr) {
+                                             state->utf8_result.assign(
+                                                 static_cast<const char*>(utf8.bytes), utf8.length);
+                                         }
+                                         state->succeeded = true;
+                                     }
+                                 }
+                             } @catch (NSException*) {
+                                 state->succeeded = false;
+                                 state->utf8_result.clear();
+                             }
+                         } catch (...) {
+                             state->succeeded = false;
+                             state->utf8_result.clear();
+                         }
+                         dispatch_semaphore_signal(sem);
                        }];
 
                 const int64_t timeout_ns =

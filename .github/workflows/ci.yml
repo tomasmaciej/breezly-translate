@@ -189,7 +189,7 @@ jobs:
           mv build/install build/install_moved
           PC_DIR="$(dirname "$(find build/install_moved -name 'breezly_c.pc' | head -n 1)")"
           LIB_DIR="$(dirname "$(find build/install_moved -name 'libbreezly_c.so' | head -n 1)")"
-          PKG_CONFIG_PATH="$PC_DIR" gcc -std=c11 build/consumer/main.c \
+          PKG_CONFIG_PATH="$PC_DIR" gcc -std=c11 -fvisibility=hidden build/consumer/main.c \
             $(PKG_CONFIG_PATH="$PC_DIR" pkg-config --cflags --libs breezly_c) \
             -Wl,-rpath,"$PWD/$LIB_DIR" -o build/consumer/pc_consumer
           ./build/consumer/pc_consumer
@@ -265,7 +265,7 @@ jobs:
             throw "Unexpected Windows breezly_c.pc contents:`n$pc"
           }
           $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
-            Where-Object { $_.FullName -match 'Hostx64\x64' } | Select-Object -First 1
+            Where-Object { $_.FullName -like '*\Hostx64\x64\*' } | Select-Object -First 1
           if (-not $dumpbin) { throw "dumpbin.exe not found" }
           $out = & $dumpbin.FullName /EXPORTS "build\install\bin\breezly_c.dll"
           $syms = $out | ForEach-Object {

@@ -13,8 +13,10 @@ namespace breezly::engines {
 // Acquires a JNI global reference to `kotlin_bridge`, resolves method IDs up front, and releases
 // the global reference (after calling `close()`) when `vtable.destroy_user_data` runs.
 //
-// Thread safety: all vtable callbacks attach/detach native worker threads automatically via
-// `JavaVM`. Do NOT invoke blocking translation or download calls from the Android main/UI thread.
+// Thread safety: native C++ worker threads attach once via a `thread_local` guard and detach
+// automatically on thread exit, assuming the `JavaVM*` outlives those worker threads (standard on
+// Android ART). Do NOT invoke blocking translation or download calls from the Android main/UI
+// thread.
 [[nodiscard]] Result<MlKitCBridgeVtable> make_android_mlkit_c_bridge_vtable(JavaVM* jvm,
                                                                             jobject kotlin_bridge);
 
