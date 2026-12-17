@@ -41,6 +41,12 @@ class IMlKitPlatformBridge {
     [[nodiscard]] virtual Result<std::string> translate(const LanguagePair& mlkit_pair,
                                                         std::string_view text,
                                                         std::stop_token stop) = 0;
+    // Optional bridge-specific canonicalization (e.g. mapping "zh-Hans" -> "zh") so
+    // MlKitEngine::supports() stays consistent with model_status() and load_model().
+    [[nodiscard]] virtual std::string canonicalize_language(
+        std::string_view mlkit_lang_code) const {
+        return std::string(mlkit_lang_code);
+    }
     [[nodiscard]] virtual std::optional<std::size_t> max_input_bytes() const noexcept {
         return std::nullopt;
     }

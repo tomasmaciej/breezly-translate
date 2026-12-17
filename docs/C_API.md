@@ -14,10 +14,12 @@ the ABI boundary.
   `NULL`).
 - Free output payloads with `bt_translation_result_free()`, `bt_translation_result_list_free()`,
   or `bt_language_detection_result_free()`.
-- Always start option structs from their default helpers:
-  `bt_translator_config_default()`, `bt_cache_config_default()`,
-  `bt_placeholder_options_default()`, `bt_translation_options_default()`,
-  `bt_stream_options_default()`.
+- Every extensible input struct (`bt_translator_config_t`, `bt_cache_config_t`,
+  `bt_placeholder_options_t`, `bt_translation_options_t`, `bt_stream_options_t`,
+  `bt_engine_vtable_t`) carries `size_t struct_size` as its first member. Always initialize option
+  structs via `bt_*_default()` (and set `.struct_size = sizeof(bt_engine_vtable_t)` on vtables).
+- `bt_translation_result_t` exposes both `char* text` (always NUL-terminated) and `size_t text_len`
+  so valid UTF-8 outputs containing embedded NUL bytes are preserved without truncation.
 
 ## Minimal C11 Example (Custom Engine + Glossary + Cache)
 
@@ -47,6 +49,7 @@ static bt_status_t my_translate(void* ud, const char* text, size_t len,
 int main(void) {
     bt_error_t err = BT_ERROR_INIT;
     bt_engine_vtable_t vt = {
+        .struct_size = sizeof(bt_engine_vtable_t),
         .engine_id = "my_c_engine",
         .model_version = "1.0",
         .max_input_bytes = 0,
@@ -76,7 +79,7 @@ int main(void) {
     const char* input = "Hello {hero}!";
     if (bt_translator_translate(translator, input, strlen(input), "en", "pl",
                                 &opts, NULL, &res, &err) == BT_OK) {
-        printf("%s (cache=%d)\n", res.text, res.from_cache);
+        printf("%.*s (cache=%d)\n", (int)res.text_len, res.text, res.from_cache);
         bt_translation_result_free(&res);
     } else {
         bt_error_clear(&err);

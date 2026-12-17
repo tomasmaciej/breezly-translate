@@ -160,8 +160,18 @@ class NativeBergamotRuntime final : public IBergamotRuntime {
         try {
             marian::bergamot::TranslationModel::Config options;
             if (package.artifacts.config_file && !package.artifacts.config_file->empty()) {
-                options = marian::bergamot::parseOptionsFromFilePath(
-                    package.artifacts.config_file->string());
+                if (!runtime_config.allow_external_config_file) {
+                    return TranslationError{
+                        TranslationErrorCode::invalid_argument,
+                        "External Bergamot config file requires "
+                        "BergamotRuntimeConfig::allow_external_config_file = true",
+                        package.engine_id,
+                    };
+                }
+                const auto u8_cfg = package.artifacts.config_file->generic_u8string();
+                const std::string cfg_utf8(reinterpret_cast<const char*>(u8_cfg.data()),
+                                           u8_cfg.size());
+                options = marian::bergamot::parseOptionsFromFilePath(cfg_utf8);
             } else {
                 auto yaml = build_bergamot_marian_yaml(package, runtime_config);
                 if (!yaml) {

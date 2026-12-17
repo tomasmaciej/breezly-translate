@@ -40,8 +40,13 @@ Google Cloud Storage translations registry (`models.json`), and generate `models
 To fetch additional language pairs or choose a specific architecture (`base-memory`, `base`, `tiny`):
 ```bash
 ./scripts/setup_bergamot.sh --models en-pl pl-en en-de de-en
-./scripts/setup_bergamot.sh --models en-pl --arch tiny
+./scripts/setup_bergamot.sh --models en-de --arch tiny
+./scripts/setup_bergamot.sh --sdk --commit <sha>
 ```
+
+*(Running `--models` incrementally merges new pairs into `models/manifest.ini` instead of
+overwriting previously downloaded sections, enforces HTTPS downloads, and caps gzip
+decompression size.)*
 
 > **Git hygiene:** keep `third_party/` and `models/` in `.gitignore` so upstream SDK sources and
 > model weights are never committed to the Breezly repository.
@@ -97,6 +102,10 @@ Interactive mode (reads lines from `stdin`):
   releasing weights and workspace buffers — compatible with external memory managers.
 - **Safe cancellation:** `std::stop_token` cancellation during translation exits immediately while
   keeping callback state alive via `std::shared_ptr`, preventing use-after-free on worker completion.
+- **External YAML config opt-in:** Manifest entries declaring `config = ...` are rejected by
+  default because Marian parses external YAML directly (bypassing `ModelManifest` path containment
+  and overriding `BergamotRuntimeConfig`). Set `BergamotRuntimeConfig::allow_external_config_file =
+  true` only for trusted manifests.
 
 ## 6. Third-Party Licenses & Distribution Notice
 

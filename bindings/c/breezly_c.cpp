@@ -885,9 +885,9 @@ bt_status_t bt_stream_create(const bt_translator_t* translator, const char* sour
         StreamOptions cpp_opts{};
         if (options) {
             cpp_opts.max_buffer_bytes = options->max_buffer_bytes;
-            const bt_status_t opt_status = convert_options(
-                &options->translation_options, /*snapshot_glossary=*/true,
-                cpp_opts.translation_options, out_error);
+            const bt_status_t opt_status =
+                convert_options(&options->translation_options, /*snapshot_glossary=*/true,
+                                cpp_opts.translation_options, out_error);
             if (opt_status != BT_OK) {
                 return opt_status;
             }
@@ -925,9 +925,9 @@ bt_status_t bt_session_create_stream(const bt_session_t* session,
         StreamOptions cpp_opts{};
         if (options) {
             cpp_opts.max_buffer_bytes = options->max_buffer_bytes;
-            const bt_status_t opt_status = convert_options(
-                &options->translation_options, /*snapshot_glossary=*/true,
-                cpp_opts.translation_options, out_error);
+            const bt_status_t opt_status =
+                convert_options(&options->translation_options, /*snapshot_glossary=*/true,
+                                cpp_opts.translation_options, out_error);
             if (opt_status != BT_OK) {
                 return opt_status;
             }

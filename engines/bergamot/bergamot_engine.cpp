@@ -125,13 +125,21 @@ Result<std::shared_ptr<BergamotEngine>> BergamotEngine::create(
                                 config.engine_id};
     }
 
-    if (!runtime) {
-        runtime = make_native_bergamot_runtime();
+    try {
+        if (!runtime) {
+            runtime = make_native_bergamot_runtime();
+        }
+        return std::shared_ptr<BergamotEngine>(new BergamotEngine(
+            std::move(config.engine_id), std::move(manifest), config.validate_files_on_load,
+            std::move(config.runtime_config), std::move(runtime)));
+    } catch (const std::bad_alloc&) {
+        return TranslationError{TranslationErrorCode::insufficient_memory,
+                                "Failed to allocate BergamotEngine", config.engine_id};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::internal_error,
+                                "Unexpected exception while creating BergamotEngine",
+                                config.engine_id};
     }
-
-    return std::shared_ptr<BergamotEngine>(new BergamotEngine(
-        std::move(config.engine_id), std::move(manifest), config.validate_files_on_load,
-        std::move(config.runtime_config), std::move(runtime)));
 }
 
 EngineDescriptor BergamotEngine::descriptor() const {
@@ -166,6 +174,15 @@ Result<std::unique_ptr<ITranslationModel>> BergamotEngine::load_model(const Mode
     if (!entry) {
         return TranslationError{TranslationErrorCode::model_not_found,
                                 "Bergamot model descriptor not found in manifest", engine_id_};
+    }
+    if (entry->artifacts.config_file && !entry->artifacts.config_file->empty() &&
+        !runtime_config_.allow_external_config_file) {
+        return TranslationError{
+            TranslationErrorCode::invalid_argument,
+            "External Bergamot config file requires "
+            "BergamotRuntimeConfig::allow_external_config_file = true",
+            engine_id_,
+        };
     }
     if (validate_files_on_load_) {
         auto files_ok =

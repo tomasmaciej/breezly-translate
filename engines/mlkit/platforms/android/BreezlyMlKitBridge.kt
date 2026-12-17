@@ -47,8 +47,10 @@ class BreezlyMlKitBridge(
 
     private val modelManager: RemoteModelManager = RemoteModelManager.getInstance()
     private val stateLock = Any()
-    // Per-language active download ref-counts (ML Kit downloads models per non-English language).
+    // Per-language active download, in-flight translation, and deletion guards under stateLock.
     private val activeDownloads: MutableMap<String, Int> = HashMap()
+    private val inFlightPerLang: MutableMap<String, Int> = HashMap()
+    private val deletingLanguages: MutableSet<String> = HashSet()
     private val cacheCapacity = maxCachedTranslators.coerceAtLeast(1)
     private val downloadTimeoutSec = downloadTimeoutSeconds.coerceAtLeast(1L)
     private val translateTimeoutSec = translateTimeoutSeconds.coerceAtLeast(1L)
@@ -69,9 +71,10 @@ class BreezlyMlKitBridge(
     }
 
     /**
-     * Resolves a Breezly BCP-47 language tag (e.g. "en", "pl", "zh-Hant") to a Google ML Kit
-     * TranslateLanguage constant. Falls back to lowercase and primary language subtag when ML Kit
-     * does not distinguish script subtags (e.g. "zh-Hant" / "zh-Hans" -> "zh").
+     * Resolves a Breezly BCP-47 language tag (e.g. "en", "pl", "en-US", "zh-Hans") to a Google ML
+     * Kit TranslateLanguage constant. Strips region subtags (2-letter / 3-digit) and maps
+     * "zh-Hans" to Simplified Chinese ("zh"), without silently downgrading distinct 4-letter
+     * scripts such as "zh-Hant".
      */
     private fun resolveLanguage(tag: String): String? {
         if (tag.isEmpty()) return null
@@ -80,11 +83,23 @@ class BreezlyMlKitBridge(
         if (lower != tag) {
             TranslateLanguage.fromLanguageTag(lower)?.let { return it }
         }
-        val dash = lower.indexOf('-')
-        if (dash > 0) {
-            return TranslateLanguage.fromLanguageTag(lower.substring(0, dash))
+        if (lower == "zh-hans" || lower.startsWith("zh-hans-")) {
+            return TranslateLanguage.CHINESE
+        }
+        val parts = lower.split('-')
+        if (parts.size >= 2 && (parts[1].length == 2 || parts[1].length == 3)) {
+            return TranslateLanguage.fromLanguageTag(parts[0])
         }
         return null
+    }
+
+    private fun adjustInFlightLocked(lang: String, delta: Int) {
+        val next = (inFlightPerLang[lang] ?: 0) + delta
+        if (next <= 0) {
+            inFlightPerLang.remove(lang)
+        } else {
+            inFlightPerLang[lang] = next
+        }
     }
 
     private fun isMainThread(): Boolean {
@@ -109,10 +124,14 @@ class BreezlyMlKitBridge(
         val key = "$src->$dst"
         var evictedToClose: Translator? = null
         val acquired: CachedTranslator? = synchronized(stateLock) {
-            if (closed) return@synchronized null
+            if (closed || deletingLanguages.contains(src) || deletingLanguages.contains(dst)) {
+                return@synchronized null
+            }
             val existing = translatorCache[key]
             if (existing != null) {
                 existing.inFlight += 1
+                adjustInFlightLocked(src, +1)
+                adjustInFlightLocked(dst, +1)
                 return@synchronized existing
             }
             val options = TranslatorOptions.Builder()
@@ -121,6 +140,8 @@ class BreezlyMlKitBridge(
                 .build()
             val entry = CachedTranslator(src, dst, Translation.getClient(options))
             entry.inFlight = 1
+            adjustInFlightLocked(src, +1)
+            adjustInFlightLocked(dst, +1)
             translatorCache[key] = entry
             if (translatorCache.size > cacheCapacity) {
                 val eldestIt = translatorCache.entries.iterator()
@@ -143,6 +164,8 @@ class BreezlyMlKitBridge(
         var shouldClose = false
         synchronized(stateLock) {
             entry.inFlight -= 1
+            adjustInFlightLocked(entry.src, -1)
+            adjustInFlightLocked(entry.dst, -1)
             if (entry.inFlight <= 0 && entry.retired) {
                 shouldClose = true
             }
@@ -271,9 +294,13 @@ class BreezlyMlKitBridge(
 
         val toClose = ArrayList<Translator>()
         synchronized(stateLock) {
-            if ((activeDownloads[mlkitLang] ?: 0) > 0) {
+            if ((activeDownloads[mlkitLang] ?: 0) > 0 ||
+                (inFlightPerLang[mlkitLang] ?: 0) > 0 ||
+                deletingLanguages.contains(mlkitLang)
+            ) {
                 return false
             }
+            deletingLanguages.add(mlkitLang)
             val it = translatorCache.entries.iterator()
             while (it.hasNext()) {
                 val entry = it.next().value
@@ -286,12 +313,11 @@ class BreezlyMlKitBridge(
                 }
             }
         }
-        for (client in toClose) {
-            safeClose(client)
-        }
-
-        val remoteModel = TranslateRemoteModel.Builder(mlkitLang).build()
         return try {
+            for (client in toClose) {
+                safeClose(client)
+            }
+            val remoteModel = TranslateRemoteModel.Builder(mlkitLang).build()
             Tasks.await(
                 modelManager.deleteDownloadedModel(remoteModel),
                 translateTimeoutSec,
@@ -303,6 +329,10 @@ class BreezlyMlKitBridge(
             false
         } catch (_: Exception) {
             false
+        } finally {
+            synchronized(stateLock) {
+                deletingLanguages.remove(mlkitLang)
+            }
         }
     }
 

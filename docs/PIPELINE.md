@@ -4,20 +4,23 @@
 
 Every `Translator::translate()` call runs a deterministic pipeline around the active engine:
 
-1. **Input validation:** verifies valid UTF-8 and enforces `TranslatorConfig::max_input_bytes`
-   (and `ModelDescriptor::max_input_bytes` if set).
+1. **Input validation:** verifies `TranslatorConfig::max_input_bytes` before allocating a copy,
+   checks valid UTF-8, and validates `ModelDescriptor::max_input_bytes` if set.
 2. **Language resolution & auto-detection:** normalizes BCP-47 tags via `LanguageRegistry`
    (resolving aliases like `zh-TW` → `zh-Hant`). If `source` is `"auto"`, runs
-   `ILanguageDetector` (built-in Unicode script + Latin trigram detector, or custom).
-3. **Cache lookup (`TranslationCache`):** checks the thread-safe bounded LRU cache keyed by
-   engine, model/version, normalized pair, input text, and active options (including glossary
-   fingerprint). Hits return immediately with `result.from_cache == true`.
-4. **Text protection:**
-   - **Placeholder protection** masks braced variables (`{hero}`, `{{count}}`), printf/format
-     identifiers (`%s`, `%1$d`), URLs, HTML tags, and inline code spans before inference.
-   - **Glossary** matches terms in linear time using an Aho-Corasick / Trie matcher (longest match
-     first, optional `case_sensitive` and `match_whole_word`) and replaces them with collision-safe
-     sentinel tokens.
+   `ILanguageDetector` (built-in Unicode script + Latin trigram heuristic detector for common
+   languages, or a custom implementation).
+3. **Text protection:**
+   - **Placeholder protection** masks braced variables (`{hero}`, `{0}`, `{count:d}`, `{{count}}`),
+     printf specifiers (`%s`, `%1$d`, `%02x`, `%.2f`), uppercase/underscored IDs (`NPC_001`),
+     URLs, HTML tags, inline code spans, and `custom_literals` in linear time before inference.
+   - **Glossary** matches terms in linear time using a folded-Unicode Trie matcher (longest match
+     first, optional `case_sensitive` and `match_whole_word`) while skipping generated placeholder
+     tokens verbatim.
+4. **Cache lookup (`TranslationCache`):** checks the thread-safe bounded LRU cache keyed by
+   engine, model/version, normalized pair, and `prepared_text` (so inputs differing only in masked
+   placeholder values share cached translations). Hits return immediately with
+   `result.from_cache == true` before restoration.
 5. **Model acquisition & inference:** acquires a `ModelLease` from `IModelProvider`, invokes
    `ITranslationModel::translate()`, and releases the lease immediately on return or error.
 6. **Restoration & validation:** restores glossary targets and original placeholders, verifies that
@@ -52,7 +55,7 @@ auto tail  = stream.finish();
 ```
 
 - `SentenceBuffer` segments incoming UTF-8 chunks across sentence boundaries (handling decimal
-  numbers, common abbreviations, CJK punctuation, and UTF-8 codepoint boundaries) up to
-  `StreamOptions::max_buffer_bytes`.
+  numbers, common abbreviations, Unicode lowercase after ellipsis, CJK punctuation with chunk
+  invariance, and UTF-8 codepoint boundaries) up to `StreamOptions::max_buffer_bytes`.
 - Calling `stream.cancel()` or triggering `std::stop_token` transitions the stream cleanly to
   `cancelled`.

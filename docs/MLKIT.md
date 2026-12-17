@@ -85,8 +85,12 @@ to `proguard-rules.pro`:
 
 - **Lossless UTF-8 (`byte[]`):** Input and output text cross JNI as raw UTF-8 `byte[]` instead of
   `NewStringUTF` / `GetStringUTFChars` (which use Modified UTF-8 and corrupt 4-byte emoji/CJK).
-- **Automatic thread attach/detach:** Native C++ worker threads attach via `JavaVM` on demand and
-  detach only if they were not already attached to the JVM.
+- **Low-overhead thread attach/detach:** Native C++ worker threads attach once via a `thread_local`
+  guard and detach automatically when the thread exits, avoiding per-call ART attach/detach overhead.
+- **Deletion vs. in-flight safety:** `deleteDownloadedLanguage()` refuses to delete a language
+  model while any download or translation using that language is in flight.
+- **Strict script handling:** Both mobile bridges map `zh-Hans` to ML Kit's Simplified Chinese
+  (`zh`) and refuse to silently downgrade `zh-Hant` to Simplified Chinese.
 - **No JNI local-ref leaks or pending exceptions:** Every local reference is managed via RAII and
   every JNI call checks and clears pending Java exceptions cleanly.
 - **Safe LRU eviction under concurrency:** Cached ML Kit `Translator` clients are reference-counted
@@ -146,8 +150,10 @@ if (bridge_res) {
 - **Main-thread deadlock guard:** ML Kit iOS executes completion blocks on the main queue. Calling
   blocking `translate` or `ensure_downloaded` on `[NSThread isMainThread]` fails fast with an error
   instead of deadlocking the semaphore wait.
-- **Timeout safety (zero UAF):** Semaphore completion blocks capture heap-allocated `std::shared_ptr`
-  state so a late ML Kit callback after timeout never writes to freed stack memory.
+- **Timeout, ARC & exception safety:** Completion blocks strongly retain `MLKTranslator`, wrap
+  Objective-C/C++ work in `try/catch` + `@try/@catch` before signaling the semaphore, decrement
+  `active_downloads` only when the callback completes, and release evicted LRU translators outside
+  the mutex.
 - **Built-in English handling:** Per Google's iOS ML Kit contract, `MLKTranslateRemoteModel` is
   never instantiated for `MLKTranslateLanguageEnglish` (treated as always downloaded).
 - **Worker-thread `@autoreleasepool`:** Every bridge callback runs inside `@autoreleasepool` to

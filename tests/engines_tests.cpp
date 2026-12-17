@@ -915,6 +915,119 @@ void mlkit_c_bridge_utf8_and_error_paths() {
                  TranslationErrorCode::translation_failed);
 }
 
+void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
+    // AUD-20: '|' in engine_id/model_id must not falsely collide in seen_ids
+    {
+        const std::string pipe_manifest =
+            "[model.c]\nengine = a|b\nversion = 1\npairs = en->pl\n"
+            "[model.b|c]\nengine = a\nversion = 1\npairs = pl->en\n";
+        auto parsed = ModelManifest::parse(pipe_manifest);
+        CHECK(parsed && parsed.value().entries().size() == 2);
+    }
+
+    // AUD-20: duplicate INI keys in the same section must be rejected
+    {
+        const std::string dup_key =
+            "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+            "model = a.bin\nmodel = b.bin\n";
+        expect_error(ModelManifest::parse(dup_key), TranslationErrorCode::invalid_argument);
+    }
+
+    // M9: control characters / embedded NUL in manifest fields rejected
+    {
+        std::string nul_manifest = "[model.m]\nengine = berg";
+        nul_manifest.push_back('\0');
+        nul_manifest += "amot\nversion = 1\npairs = en->pl\n";
+        expect_error(ModelManifest::parse(nul_manifest), TranslationErrorCode::invalid_argument);
+    }
+
+    // AUD-27: detect_bergamot_gemm_precision distinguishes intgemm16 from int8 intgemm
+    CHECK(detect_bergamot_gemm_precision("en-pl/model.enpl.intgemm16.bin") == "int16");
+
+    // AUD-06: external config_file in manifest rejected unless allow_external_config_file=true
+    {
+        auto manifest = ModelManifest::parse(
+                            "[model.ext]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                            "model = model.bin\nvocab = vocab.spm\nconfig = custom.yml\n")
+                            .value();
+        auto runtime = std::make_shared<FakeBergamotRuntime>();
+
+        BergamotEngineConfig default_cfg;
+        default_cfg.manifest = manifest;
+        default_cfg.validate_files_on_load = false;
+        auto eng_default = BergamotEngine::create(default_cfg, runtime).value();
+        auto desc = eng_default->resolve_model({"en", "pl"}).value();
+        expect_error(eng_default->load_model(desc), TranslationErrorCode::invalid_argument);
+
+        BergamotEngineConfig opt_in_cfg;
+        opt_in_cfg.manifest = manifest;
+        opt_in_cfg.validate_files_on_load = false;
+        opt_in_cfg.runtime_config.allow_external_config_file = true;
+        auto eng_opt_in = BergamotEngine::create(opt_in_cfg, runtime).value();
+        auto loaded = eng_opt_in->load_model(desc);
+        CHECK(loaded);
+    }
+
+    // AUD-17: MlKitEngine::create rejects max_input_bytes == 0
+    {
+        auto bridge = std::make_shared<FakeMlKitBridge>();
+        MlKitEngineConfig bad_cfg;
+        bad_cfg.max_input_bytes = 0;
+        expect_error(MlKitEngine::create(bridge, bad_cfg), TranslationErrorCode::invalid_argument);
+    }
+
+    // AUD-08: canonicalize_language keeps MlKitEngine::supports() consistent with model_status()
+    {
+        class CanonicalChineseBridge final : public IMlKitPlatformBridge {
+           public:
+            std::string canonicalize_language(std::string_view code) const override {
+                if (code == "zh-Hans") {
+                    return "zh";
+                }
+                return std::string(code);
+            }
+            bool supports_language(std::string_view code) const override {
+                return code == "en" || code == "zh";
+            }
+            Result<MlKitModelStatus> model_status(const LanguagePair& pair) const override {
+                if (pair.source == pair.target) {
+                    return MlKitModelStatus::unavailable;
+                }
+                return MlKitModelStatus::downloaded;
+            }
+            Result<std::monostate> ensure_model_downloaded(const LanguagePair&, MlKitDownloadPolicy,
+                                                           std::stop_token) override {
+                return std::monostate{};
+            }
+            Result<std::string> translate(const LanguagePair&, std::string_view text,
+                                          std::stop_token) override {
+                return std::string(text);
+            }
+        };
+        auto eng = MlKitEngine::create(std::make_shared<CanonicalChineseBridge>()).value();
+        CHECK(!eng->supports({"zh-Hans", "zh-Hant"}));
+        CHECK(!eng->supports({"en", "zh-Hant"}));
+        CHECK(!eng->supports({"zh", "zh-Hans"}));
+        CHECK(eng->supports({"en", "zh-Hans"}));
+    }
+
+    // AUD-16: C ML Kit bridge rejects callback reporting written == out_cap (no space for NUL)
+    {
+        MlKitCBridgeVtable vt{};
+        vt.supports_language = [](void*, const char*) -> bool { return true; };
+        vt.model_status = [](void*, const char*, const char*) -> int { return 0; };
+        vt.translate = [](void*, const char*, const char*, const char*, size_t, char*,
+                          size_t out_cap, size_t* out_written) -> int {
+            *out_written = out_cap;
+            return 0;
+        };
+        auto bridge = make_c_mlkit_bridge(vt).value();
+        auto eng = MlKitEngine::create(bridge).value();
+        Translator tr(eng);
+        expect_error(tr.translate({"Hi", {"en", "pl"}}), TranslationErrorCode::internal_error);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -932,6 +1045,8 @@ int main(int argc, char** argv) {
         {"manifest_symlink_escape_rejected", manifest_symlink_escape_rejected},
         {"bergamot_config_builder_and_native_flag", bergamot_config_builder_and_native_flag},
         {"mlkit_c_bridge_utf8_and_error_paths", mlkit_c_bridge_utf8_and_error_paths},
+        {"audit_pack3_manifest_bergamot_and_mlkit_hardening",
+         audit_pack3_manifest_bergamot_and_mlkit_hardening},
     };
     if (argc != 2) {
         return 2;

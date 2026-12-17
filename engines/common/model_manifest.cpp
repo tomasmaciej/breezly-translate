@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <fstream>
+#include <new>
 #include <sstream>
 #include <unordered_set>
 #include <utility>
@@ -11,6 +12,16 @@
 
 namespace breezly::engines {
 namespace {
+
+bool has_control_char(std::string_view sv) noexcept {
+    for (char ch : sv) {
+        const auto uch = static_cast<unsigned char>(ch);
+        if (uch < 0x20 || uch == 0x7F) {
+            return true;
+        }
+    }
+    return false;
+}
 
 std::string_view trim(std::string_view sv) noexcept {
     while (!sv.empty() &&
@@ -86,9 +97,14 @@ bool is_within_base_dir(const std::filesystem::path& base_dir,
 
 Result<std::filesystem::path> resolve_path(const std::filesystem::path& base_dir,
                                            std::string_view raw) {
+    if (has_control_char(raw)) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Artifact path must not contain control characters",
+                                {}};
+    }
     std::filesystem::path p{std::string(raw)};
     if (!base_dir.empty()) {
-        if (p.is_absolute()) {
+        if (p.is_absolute() || p.has_root_name() || p.has_root_directory()) {
             return TranslationError{TranslationErrorCode::invalid_argument,
                                     "Absolute artifact path is not permitted in relative manifest",
                                     {}};
@@ -135,6 +151,12 @@ Result<std::monostate> validate_entry(const ModelPackageEntry& entry) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "Incomplete model entry in manifest", entry.engine_id};
     }
+    if (has_control_char(entry.model_id) || has_control_char(entry.engine_id) ||
+        has_control_char(entry.version)) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "Manifest identifier fields must not contain control characters",
+                                entry.engine_id};
+    }
     if (entry.max_input_bytes && *entry.max_input_bytes == 0) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "Manifest max_input_bytes must be greater than zero",
@@ -168,229 +190,276 @@ ModelManifest::ModelManifest(std::vector<ModelPackageEntry> entries)
 
 Result<ModelManifest> ModelManifest::parse(std::string_view content,
                                            const std::filesystem::path& base_dir) {
-    if (content.size() > kMaxManifestBytes) {
-        return TranslationError{TranslationErrorCode::input_too_large,
-                                "Model manifest exceeds maximum allowed size",
-                                {}};
-    }
-    if (!is_valid_utf8(content)) {
-        return TranslationError{
-            TranslationErrorCode::invalid_utf8, "Model manifest is not valid UTF-8", {}};
-    }
+    try {
+        if (content.size() > kMaxManifestBytes) {
+            return TranslationError{TranslationErrorCode::input_too_large,
+                                    "Model manifest exceeds maximum allowed size",
+                                    {}};
+        }
+        if (!is_valid_utf8(content)) {
+            return TranslationError{
+                TranslationErrorCode::invalid_utf8, "Model manifest is not valid UTF-8", {}};
+        }
 
-    std::vector<ModelPackageEntry> entries;
-    std::optional<ModelPackageEntry> current;
-    std::unordered_set<std::string> seen_ids;
+        std::vector<ModelPackageEntry> entries;
+        std::optional<ModelPackageEntry> current;
+        std::unordered_set<std::string> seen_ids;
+        std::unordered_set<std::string> seen_keys;
 
-    auto commit_current = [&]() -> Result<std::monostate> {
-        if (!current) {
+        auto commit_current = [&]() -> Result<std::monostate> {
+            if (!current) {
+                return std::monostate{};
+            }
+            auto valid = validate_entry(*current);
+            if (!valid) {
+                return std::move(valid).error();
+            }
+            // Control characters (including '\0') are rejected above, so '\0' cannot collide.
+            std::string key;
+            key.reserve(current->engine_id.size() + current->model_id.size() +
+                        current->version.size() + 2);
+            key.append(current->engine_id);
+            key.push_back('\0');
+            key.append(current->model_id);
+            key.push_back('\0');
+            key.append(current->version);
+            if (!seen_ids.insert(std::move(key)).second) {
+                return TranslationError{TranslationErrorCode::invalid_argument,
+                                        "Duplicate model entry in manifest", current->engine_id};
+            }
+            entries.push_back(std::move(*current));
+            current.reset();
+            seen_keys.clear();
             return std::monostate{};
-        }
-        auto valid = validate_entry(*current);
-        if (!valid) {
-            return std::move(valid).error();
-        }
-        const std::string key =
-            current->engine_id + "|" + current->model_id + "|" + current->version;
-        if (!seen_ids.insert(key).second) {
-            return TranslationError{TranslationErrorCode::invalid_argument,
-                                    "Duplicate model entry in manifest", current->engine_id};
-        }
-        entries.push_back(std::move(*current));
-        current.reset();
-        return std::monostate{};
-    };
+        };
 
-    std::size_t pos = 0;
-    while (pos <= content.size()) {
-        const std::size_t nl = content.find('\n', pos);
-        const std::string_view raw_line =
-            nl == std::string_view::npos ? content.substr(pos) : content.substr(pos, nl - pos);
-        const std::string_view line = strip_inline_comment(trim(raw_line));
+        std::size_t pos = 0;
+        while (pos <= content.size()) {
+            const std::size_t nl = content.find('\n', pos);
+            const std::string_view raw_line =
+                nl == std::string_view::npos ? content.substr(pos) : content.substr(pos, nl - pos);
+            const std::string_view line = strip_inline_comment(trim(raw_line));
 
-        if (!line.empty()) {
-            if (line.front() == '[' && line.back() == ']') {
-                auto committed = commit_current();
-                if (!committed) {
-                    return std::move(committed).error();
-                }
-                const std::string_view section = trim(line.substr(1, line.size() - 2));
-                constexpr std::string_view kPrefix = "model.";
-                if (!section.starts_with(kPrefix) || section.size() == kPrefix.size()) {
-                    return TranslationError{TranslationErrorCode::invalid_argument,
-                                            "Expected [model.<id>] section header in manifest",
-                                            {}};
-                }
-                ModelPackageEntry next;
-                next.model_id = std::string(section.substr(kPrefix.size()));
-                next.base_dir = base_dir;
-                current = std::move(next);
-            } else {
-                if (!current) {
-                    return TranslationError{TranslationErrorCode::invalid_argument,
-                                            "Key-value entry found outside [model.<id>] section",
-                                            {}};
-                }
-                const std::size_t eq = line.find('=');
-                if (eq == std::string_view::npos) {
-                    return TranslationError{TranslationErrorCode::invalid_argument,
-                                            "Expected 'key = value' line in model manifest",
-                                            {}};
-                }
-                const std::string_view key = trim(line.substr(0, eq));
-                const std::string_view val = trim(line.substr(eq + 1));
-                if (key.empty() || val.empty()) {
-                    return TranslationError{TranslationErrorCode::invalid_argument,
-                                            "Empty key or value in model manifest",
-                                            {}};
-                }
-                if (key == "engine") {
-                    current->engine_id = std::string(val);
-                } else if (key == "version") {
-                    current->version = std::string(val);
-                } else if (key == "pairs") {
-                    for (std::string_view token : split_csv(val)) {
-                        auto parsed_pair = parse_pair(token);
-                        if (!parsed_pair) {
-                            return std::move(parsed_pair).error();
-                        }
-                        if (!current->supports(parsed_pair.value())) {
-                            current->supported_pairs.push_back(std::move(parsed_pair).value());
-                        }
+            if (!line.empty()) {
+                if (line.front() == '[' && line.back() == ']') {
+                    auto committed = commit_current();
+                    if (!committed) {
+                        return std::move(committed).error();
                     }
-                } else if (key == "model") {
-                    auto resolved = resolve_path(base_dir, val);
-                    if (!resolved) {
-                        return std::move(resolved).error();
+                    const std::string_view section = trim(line.substr(1, line.size() - 2));
+                    constexpr std::string_view kPrefix = "model.";
+                    if (!section.starts_with(kPrefix) || section.size() == kPrefix.size()) {
+                        return TranslationError{TranslationErrorCode::invalid_argument,
+                                                "Expected [model.<id>] section header in manifest",
+                                                {}};
                     }
-                    current->artifacts.model_file = std::move(resolved).value();
-                } else if (key == "vocab") {
-                    for (std::string_view token : split_csv(val)) {
-                        auto resolved = resolve_path(base_dir, token);
-                        if (!resolved) {
-                            return std::move(resolved).error();
-                        }
-                        current->artifacts.vocab_files.push_back(std::move(resolved).value());
+                    const std::string_view model_id = section.substr(kPrefix.size());
+                    if (has_control_char(model_id)) {
+                        return TranslationError{
+                            TranslationErrorCode::invalid_argument,
+                            "Manifest model_id must not contain control characters",
+                            {}};
                     }
-                } else if (key == "shortlist") {
-                    auto resolved = resolve_path(base_dir, val);
-                    if (!resolved) {
-                        return std::move(resolved).error();
-                    }
-                    current->artifacts.shortlist_file = std::move(resolved).value();
-                } else if (key == "config") {
-                    auto resolved = resolve_path(base_dir, val);
-                    if (!resolved) {
-                        return std::move(resolved).error();
-                    }
-                    current->artifacts.config_file = std::move(resolved).value();
-                } else if (key == "extra") {
-                    for (std::string_view token : split_csv(val)) {
-                        auto resolved = resolve_path(base_dir, token);
-                        if (!resolved) {
-                            return std::move(resolved).error();
-                        }
-                        current->artifacts.extra_files.push_back(std::move(resolved).value());
-                    }
-                } else if (key == "resident_memory_bytes") {
-                    auto parsed = parse_size(val);
-                    if (!parsed) {
-                        return std::move(parsed).error();
-                    }
-                    current->resident_memory_bytes = parsed.value();
-                } else if (key == "loading_peak_bytes") {
-                    auto parsed = parse_size(val);
-                    if (!parsed) {
-                        return std::move(parsed).error();
-                    }
-                    current->loading_peak_bytes = parsed.value();
-                } else if (key == "workspace_memory_bytes") {
-                    auto parsed = parse_size(val);
-                    if (!parsed) {
-                        return std::move(parsed).error();
-                    }
-                    current->workspace_memory_bytes = parsed.value();
-                } else if (key == "max_concurrency") {
-                    auto parsed = parse_size(val);
-                    if (!parsed) {
-                        return std::move(parsed).error();
-                    }
-                    current->max_concurrency = parsed.value();
-                } else if (key == "max_input_bytes") {
-                    auto parsed = parse_size(val);
-                    if (!parsed) {
-                        return std::move(parsed).error();
-                    }
-                    current->max_input_bytes = parsed.value();
+                    ModelPackageEntry next;
+                    next.model_id = std::string(model_id);
+                    next.base_dir = base_dir;
+                    current = std::move(next);
+                    seen_keys.clear();
                 } else {
-                    return TranslationError{TranslationErrorCode::invalid_argument,
-                                            "Unknown key in model manifest",
-                                            {}};
+                    if (!current) {
+                        return TranslationError{
+                            TranslationErrorCode::invalid_argument,
+                            "Key-value entry found outside [model.<id>] section",
+                            {}};
+                    }
+                    const std::size_t eq = line.find('=');
+                    if (eq == std::string_view::npos) {
+                        return TranslationError{TranslationErrorCode::invalid_argument,
+                                                "Expected 'key = value' line in model manifest",
+                                                {}};
+                    }
+                    const std::string_view key = trim(line.substr(0, eq));
+                    const std::string_view val = trim(line.substr(eq + 1));
+                    if (key.empty() || val.empty()) {
+                        return TranslationError{TranslationErrorCode::invalid_argument,
+                                                "Empty key or value in model manifest",
+                                                {}};
+                    }
+                    if (has_control_char(key) || has_control_char(val)) {
+                        return TranslationError{
+                            TranslationErrorCode::invalid_argument,
+                            "Manifest key/value must not contain control characters",
+                            {}};
+                    }
+                    if (!seen_keys.emplace(key).second) {
+                        return TranslationError{TranslationErrorCode::invalid_argument,
+                                                "Duplicate key in model manifest section",
+                                                {}};
+                    }
+                    if (key == "engine") {
+                        current->engine_id = std::string(val);
+                    } else if (key == "version") {
+                        current->version = std::string(val);
+                    } else if (key == "pairs") {
+                        for (std::string_view token : split_csv(val)) {
+                            auto parsed_pair = parse_pair(token);
+                            if (!parsed_pair) {
+                                return std::move(parsed_pair).error();
+                            }
+                            if (!current->supports(parsed_pair.value())) {
+                                current->supported_pairs.push_back(std::move(parsed_pair).value());
+                            }
+                        }
+                    } else if (key == "model") {
+                        auto resolved = resolve_path(base_dir, val);
+                        if (!resolved) {
+                            return std::move(resolved).error();
+                        }
+                        current->artifacts.model_file = std::move(resolved).value();
+                    } else if (key == "vocab") {
+                        for (std::string_view token : split_csv(val)) {
+                            auto resolved = resolve_path(base_dir, token);
+                            if (!resolved) {
+                                return std::move(resolved).error();
+                            }
+                            current->artifacts.vocab_files.push_back(std::move(resolved).value());
+                        }
+                    } else if (key == "shortlist") {
+                        auto resolved = resolve_path(base_dir, val);
+                        if (!resolved) {
+                            return std::move(resolved).error();
+                        }
+                        current->artifacts.shortlist_file = std::move(resolved).value();
+                    } else if (key == "config") {
+                        auto resolved = resolve_path(base_dir, val);
+                        if (!resolved) {
+                            return std::move(resolved).error();
+                        }
+                        current->artifacts.config_file = std::move(resolved).value();
+                    } else if (key == "extra") {
+                        for (std::string_view token : split_csv(val)) {
+                            auto resolved = resolve_path(base_dir, token);
+                            if (!resolved) {
+                                return std::move(resolved).error();
+                            }
+                            current->artifacts.extra_files.push_back(std::move(resolved).value());
+                        }
+                    } else if (key == "resident_memory_bytes") {
+                        auto parsed = parse_size(val);
+                        if (!parsed) {
+                            return std::move(parsed).error();
+                        }
+                        current->resident_memory_bytes = parsed.value();
+                    } else if (key == "loading_peak_bytes") {
+                        auto parsed = parse_size(val);
+                        if (!parsed) {
+                            return std::move(parsed).error();
+                        }
+                        current->loading_peak_bytes = parsed.value();
+                    } else if (key == "workspace_memory_bytes") {
+                        auto parsed = parse_size(val);
+                        if (!parsed) {
+                            return std::move(parsed).error();
+                        }
+                        current->workspace_memory_bytes = parsed.value();
+                    } else if (key == "max_concurrency") {
+                        auto parsed = parse_size(val);
+                        if (!parsed) {
+                            return std::move(parsed).error();
+                        }
+                        current->max_concurrency = parsed.value();
+                    } else if (key == "max_input_bytes") {
+                        auto parsed = parse_size(val);
+                        if (!parsed) {
+                            return std::move(parsed).error();
+                        }
+                        current->max_input_bytes = parsed.value();
+                    } else {
+                        return TranslationError{TranslationErrorCode::invalid_argument,
+                                                "Unknown key in model manifest",
+                                                {}};
+                    }
                 }
             }
+
+            if (nl == std::string_view::npos) {
+                break;
+            }
+            pos = nl + 1;
         }
 
-        if (nl == std::string_view::npos) {
-            break;
+        auto committed = commit_current();
+        if (!committed) {
+            return std::move(committed).error();
         }
-        pos = nl + 1;
-    }
 
-    auto committed = commit_current();
-    if (!committed) {
-        return std::move(committed).error();
+        return ModelManifest(std::move(entries));
+    } catch (const std::bad_alloc&) {
+        return TranslationError{
+            TranslationErrorCode::insufficient_memory, "Model manifest allocation failed", {}};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::internal_error,
+                                "Unexpected exception while parsing model manifest",
+                                {}};
     }
-
-    return ModelManifest(std::move(entries));
 }
 
 Result<ModelManifest> ModelManifest::load_from_file(const std::filesystem::path& manifest_path) {
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(manifest_path, ec) || ec) {
-        return TranslationError{
-            TranslationErrorCode::model_not_found, "Model manifest file does not exist", {}};
-    }
-    const auto file_size = std::filesystem::file_size(manifest_path, ec);
-    if (ec) {
-        return TranslationError{TranslationErrorCode::model_load_failed,
-                                "Unable to inspect model manifest file size",
-                                {}};
-    }
-    if (file_size > kMaxManifestBytes) {
-        return TranslationError{TranslationErrorCode::input_too_large,
-                                "Model manifest file exceeds maximum allowed size",
-                                {}};
-    }
-    std::ifstream input(manifest_path, std::ios::binary);
-    if (!input) {
-        return TranslationError{
-            TranslationErrorCode::model_load_failed, "Unable to open model manifest file", {}};
-    }
-    std::string content;
-    content.reserve(static_cast<std::size_t>(file_size));
-    char chunk[4096];
-    while (input.read(chunk, sizeof(chunk)) || input.gcount() > 0) {
-        const auto got = static_cast<std::size_t>(input.gcount());
-        if (content.size() + got > kMaxManifestBytes) {
+    try {
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(manifest_path, ec) || ec) {
+            return TranslationError{
+                TranslationErrorCode::model_not_found, "Model manifest file does not exist", {}};
+        }
+        const auto file_size = std::filesystem::file_size(manifest_path, ec);
+        if (ec) {
+            return TranslationError{TranslationErrorCode::model_load_failed,
+                                    "Unable to inspect model manifest file size",
+                                    {}};
+        }
+        if (file_size > kMaxManifestBytes) {
             return TranslationError{TranslationErrorCode::input_too_large,
                                     "Model manifest file exceeds maximum allowed size",
                                     {}};
         }
-        content.append(chunk, got);
-    }
-    if (input.bad()) {
+        std::ifstream input(manifest_path, std::ios::binary);
+        if (!input) {
+            return TranslationError{
+                TranslationErrorCode::model_load_failed, "Unable to open model manifest file", {}};
+        }
+        std::string content;
+        content.reserve(static_cast<std::size_t>(file_size));
+        char chunk[4096];
+        while (input.read(chunk, sizeof(chunk)) || input.gcount() > 0) {
+            const auto got = static_cast<std::size_t>(input.gcount());
+            if (content.size() + got > kMaxManifestBytes) {
+                return TranslationError{TranslationErrorCode::input_too_large,
+                                        "Model manifest file exceeds maximum allowed size",
+                                        {}};
+            }
+            content.append(chunk, got);
+        }
+        if (input.bad()) {
+            return TranslationError{TranslationErrorCode::model_load_failed,
+                                    "I/O error while reading model manifest file",
+                                    {}};
+        }
+        std::error_code abs_ec;
+        const std::filesystem::path abs_manifest = std::filesystem::absolute(manifest_path, abs_ec);
+        const std::filesystem::path base_dir =
+            (!abs_ec && abs_manifest.has_parent_path())
+                ? abs_manifest.parent_path()
+                : (manifest_path.has_parent_path() ? manifest_path.parent_path()
+                                                   : std::filesystem::path("."));
+        return parse(content, base_dir);
+    } catch (const std::bad_alloc&) {
+        return TranslationError{
+            TranslationErrorCode::insufficient_memory, "Model manifest allocation failed", {}};
+    } catch (...) {
         return TranslationError{TranslationErrorCode::model_load_failed,
-                                "I/O error while reading model manifest file",
+                                "Unexpected exception while reading model manifest file",
                                 {}};
     }
-    std::error_code abs_ec;
-    const std::filesystem::path abs_manifest = std::filesystem::absolute(manifest_path, abs_ec);
-    const std::filesystem::path base_dir =
-        (!abs_ec && abs_manifest.has_parent_path())
-            ? abs_manifest.parent_path()
-            : (manifest_path.has_parent_path() ? manifest_path.parent_path()
-                                               : std::filesystem::path("."));
-    return parse(content, base_dir);
 }
 
 const ModelPackageEntry* ModelManifest::find_for_pair(std::string_view engine_id,

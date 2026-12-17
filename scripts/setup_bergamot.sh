@@ -5,6 +5,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SDK_DIR="${ROOT_DIR}/third_party/bergamot-translator"
 MODELS_DIR="${ROOT_DIR}/models"
 BERGAMOT_REPO="https://github.com/browsermt/bergamot-translator.git"
+BERGAMOT_COMMIT="${BREEZLY_BERGAMOT_COMMIT:-}"
 REGISTRY_URL="${BREEZLY_MODELS_REGISTRY_URL:-https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json}"
 
 DO_SDK=0
@@ -21,16 +22,19 @@ Prepares Mozilla Bergamot SDK and/or official Firefox Translations models for Br
 Options:
   --all                   Clone/update Bergamot SDK and download default models (en-pl, pl-en)
   --sdk                   Clone/update browsermt/bergamot-translator into third_party/
+  --commit <sha>          Pin Bergamot SDK checkout to a specific Git commit SHA
+                          (or set BREEZLY_BERGAMOT_COMMIT)
   --models <p1> [p2 ...]  Download language pairs (e.g. en-pl pl-en en-de) into models/
-                          from Mozilla's official GCS model registry and generate models/manifest.ini
+                          from Mozilla's official GCS model registry and update models/manifest.ini
   --arch <name>           Preferred model architecture: base-memory, base, or tiny
                           (default: newest Release preferring base-memory > base > tiny)
   -h, --help              Show this help message
 
 Examples:
   ./scripts/setup_bergamot.sh --all
+  ./scripts/setup_bergamot.sh --sdk --commit <sha>
   ./scripts/setup_bergamot.sh --models en-pl pl-en
-  ./scripts/setup_bergamot.sh --models en-pl --arch tiny
+  ./scripts/setup_bergamot.sh --models en-de --arch tiny
 EOF
 }
 
@@ -51,6 +55,18 @@ while [[ $# -gt 0 ]]; do
             ;;
         --sdk)
             DO_SDK=1
+            shift
+            ;;
+        --commit)
+            if [[ $# -lt 2 ]]; then
+                echo "Error: --commit requires a Git commit SHA." >&2
+                exit 1
+            fi
+            BERGAMOT_COMMIT="$2"
+            shift 2
+            ;;
+        --commit=*)
+            BERGAMOT_COMMIT="${1#--commit=}"
             shift
             ;;
         --models)
@@ -100,12 +116,24 @@ if [[ $DO_SDK -eq 1 ]]; then
     mkdir -p "$(dirname "${SDK_DIR}")"
     if [[ -d "${SDK_DIR}/.git" ]]; then
         echo "==> Updating existing Bergamot SDK in ${SDK_DIR}"
+        if [[ -n "${BERGAMOT_COMMIT}" ]]; then
+            git -C "${SDK_DIR}" fetch --depth 1 origin "${BERGAMOT_COMMIT}"
+            git -C "${SDK_DIR}" checkout --detach "${BERGAMOT_COMMIT}"
+        fi
         git -C "${SDK_DIR}" submodule update --init --recursive
     else
         echo "==> Cloning browsermt/bergamot-translator into ${SDK_DIR}"
-        git clone --depth 1 --recurse-submodules --shallow-submodules "${BERGAMOT_REPO}" "${SDK_DIR}"
+        if [[ -n "${BERGAMOT_COMMIT}" ]]; then
+            git init "${SDK_DIR}"
+            git -C "${SDK_DIR}" remote add origin "${BERGAMOT_REPO}"
+            git -C "${SDK_DIR}" fetch --depth 1 origin "${BERGAMOT_COMMIT}"
+            git -C "${SDK_DIR}" checkout --detach FETCH_HEAD
+            git -C "${SDK_DIR}" submodule update --init --recursive --depth 1
+        else
+            git clone --depth 1 --recurse-submodules --shallow-submodules "${BERGAMOT_REPO}" "${SDK_DIR}"
+        fi
     fi
-    echo "==> Bergamot SDK ready at ${SDK_DIR}"
+    echo "==> Bergamot SDK ready at ${SDK_DIR} ($(git -C "${SDK_DIR}" rev-parse --short HEAD))"
 fi
 
 if [[ $DO_MODELS -eq 1 ]]; then
@@ -116,39 +144,86 @@ if [[ $DO_MODELS -eq 1 ]]; then
 
     python3 - "${REGISTRY_URL}" "${MODELS_DIR}" "${PREFERRED_ARCH}" "${PAIRS[@]}" <<'PYEOF'
 import gzip
+import hashlib
 import json
-import shutil
+import re
 import sys
+import urllib.parse
 import urllib.request
 from pathlib import Path
+
+MAX_REGISTRY_BYTES = 16 * 1024 * 1024
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024
+COPY_CHUNK_BYTES = 256 * 1024
 
 registry_url = sys.argv[1]
 models_dir = Path(sys.argv[2])
 preferred_arch = sys.argv[3].strip()
 raw_pairs = sys.argv[4:]
 
-# Deduplicate requested pairs while preserving CLI order.
 pairs = list(dict.fromkeys(raw_pairs))
 
-def fetch_to_file(url: str, dest: Path) -> None:
+def validate_https_url(url: str) -> None:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise RuntimeError(f"Refusing non-HTTPS URL: {url}")
+
+def copy_bounded(src_stream, dst_stream, max_bytes: int, label: str) -> int:
+    total = 0
+    while True:
+        chunk = src_stream.read(COPY_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise RuntimeError(f"{label} exceeded safety limit ({max_bytes} bytes)")
+        dst_stream.write(chunk)
+    return total
+
+def fetch_to_file(url: str, dest: Path, max_bytes: int) -> None:
+    validate_https_url(url)
     tmp = dest.with_name(dest.name + ".part")
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "breezly-translate-setup/1.0"})
         with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
-            shutil.copyfileobj(resp, out)
+            final_url = resp.geturl()
+            if final_url:
+                validate_https_url(final_url)
+            copy_bounded(resp, out, max_bytes, f"Download from {url}")
         tmp.replace(dest)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
 
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(COPY_CHUNK_BYTES)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+def version_key(ver_str: str) -> tuple:
+    parts = []
+    for tok in re.split(r"[.\-_+]", ver_str):
+        if tok.isdigit():
+            parts.append((0, int(tok), ""))
+        else:
+            parts.append((1, 0, tok))
+    return tuple(parts)
+
 registry_path = models_dir / ".models.json"
-fetch_to_file(registry_url, registry_path)
+fetch_to_file(registry_url, registry_path, MAX_REGISTRY_BYTES)
 
 data = json.loads(registry_path.read_text(encoding="utf-8"))
 base_url = str(data.get("baseUrl", "")).rstrip("/")
 models_map = data.get("models", {})
 if not base_url or not isinstance(models_map, dict):
     raise SystemExit("Unexpected models.json schema: missing 'baseUrl' or 'models'")
+validate_https_url(base_url)
 
 def pick_candidate(direction: str, candidates: list[dict], pref_arch: str) -> dict:
     if not candidates:
@@ -158,7 +233,7 @@ def pick_candidate(direction: str, candidates: list[dict], pref_arch: str) -> di
     if pref_arch:
         arch_order = [pref_arch] + [a for a in arch_order if a != pref_arch]
 
-    def score(item: dict) -> tuple[int, int, str, str]:
+    def score(item: dict) -> tuple:
         status = str(item.get("releaseStatus", ""))
         if status == "Release":
             status_score = 2
@@ -174,39 +249,66 @@ def pick_candidate(direction: str, candidates: list[dict], pref_arch: str) -> di
             arch_score = 0
 
         date_str = str(item.get("date", ""))
-        ver_str = str(item.get("version", ""))
+        ver_tuple = version_key(str(item.get("version", "")))
         if pref_arch:
-            return (1 if arch == pref_arch else 0, status_score, date_str, ver_str)
-        return (status_score, arch_score, date_str, ver_str)
+            return (1 if arch == pref_arch else 0, status_score, date_str, ver_tuple)
+        return (status_score, arch_score, date_str, ver_tuple)
 
-    # Higher score wins: Release > Nightly, preferred architecture, newest date/version.
     return max(candidates, key=score)
+
+def verify_metadata(path: Path, file_meta: dict, compressed: bool) -> None:
+    expected_sha = str(file_meta.get("sha256", "")).strip().lower()
+    if expected_sha and not compressed:
+        actual_sha = sha256_file(path)
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"SHA-256 mismatch for {path.name}: expected {expected_sha}, got {actual_sha}"
+            )
+    expected_size = file_meta.get("size")
+    if isinstance(expected_size, int) and expected_size > 0:
+        actual_size = path.stat().st_size
+        if compressed and actual_size != expected_size:
+            raise RuntimeError(
+                f"Downloaded size mismatch for {path.name}: expected {expected_size}, got {actual_size}"
+            )
 
 def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
     rel_path = str(file_meta["path"]).lstrip("/")
+    if ".." in Path(rel_path).parts:
+        raise RuntimeError(f"Unsafe artifact path in registry: {rel_path}")
     url = f"{base_url}/{rel_path}"
     filename = Path(rel_path).name
     out_name = filename[:-3] if filename.endswith(".gz") else filename
     dest_dir.mkdir(parents=True, exist_ok=True)
     out_path = dest_dir / out_name
 
-    if out_path.exists() and out_path.stat().st_size > 1024:
-        print(f"    [cached] {out_path.relative_to(models_dir)}")
-        return out_path
+    expected_sha = str(file_meta.get("sha256", "")).strip().lower()
+    if out_path.exists() and out_path.stat().st_size > 0:
+        if not expected_sha or sha256_file(out_path) == expected_sha:
+            print(f"    [cached] {out_path.relative_to(models_dir).as_posix()}")
+            return out_path
 
     dl_path = dest_dir / (filename + ".dl")
     out_tmp = dest_dir / (out_name + ".tmp")
     try:
-        fetch_to_file(url, dl_path)
+        fetch_to_file(url, dl_path, MAX_DOWNLOAD_BYTES)
+        verify_metadata(dl_path, file_meta, compressed=filename.endswith(".gz"))
         if filename.endswith(".gz"):
             with dl_path.open("rb") as fh:
                 magic = fh.read(2)
             if magic != b"\x1f\x8b":
                 raise RuntimeError(f"Downloaded file from {url} is not valid gzip")
             with gzip.open(dl_path, "rb") as gz_in, out_tmp.open("wb") as raw_out:
-                shutil.copyfileobj(gz_in, raw_out)
+                decompressed = copy_bounded(
+                    gz_in, raw_out, MAX_DECOMPRESSED_BYTES, f"Decompression of {filename}"
+                )
+            if decompressed == 0:
+                raise RuntimeError(f"Decompressed file {out_name} is empty")
+            verify_metadata(out_tmp, file_meta, compressed=False)
             out_tmp.replace(out_path)
         else:
+            if dl_path.stat().st_size == 0:
+                raise RuntimeError(f"Downloaded file {out_name} is empty")
             dl_path.replace(out_path)
     except Exception as exc:
         raise RuntimeError(f"Failed to download {url}: {exc}") from exc
@@ -214,24 +316,54 @@ def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
         dl_path.unlink(missing_ok=True)
         out_tmp.unlink(missing_ok=True)
 
-    print(f"    [ok]     {out_path.relative_to(models_dir)} ({out_path.stat().st_size // 1024} KiB)")
+    print(
+        f"    [ok]     {out_path.relative_to(models_dir).as_posix()} "
+        f"({out_path.stat().st_size // 1024} KiB)"
+    )
     return out_path
 
-manifest_sections = [
-    "# Auto-generated by scripts/setup_bergamot.sh from Mozilla official GCS translations registry\n"
-]
+def parse_existing_manifest(path: Path) -> dict[str, str]:
+    sections: dict[str, str] = {}
+    if not path.exists():
+        return sections
+    current_id = None
+    current_lines: list[str] = []
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        stripped = raw_line.strip()
+        if stripped.startswith("[model.") and stripped.endswith("]"):
+            if current_id is not None:
+                sections[current_id] = "\n".join(current_lines).rstrip() + "\n"
+            current_id = stripped[len("[model.") : -1].strip()
+            current_lines = [raw_line]
+        elif current_id is not None:
+            current_lines.append(raw_line)
+    if current_id is not None:
+        sections[current_id] = "\n".join(current_lines).rstrip() + "\n"
+    return sections
 
-for raw_pair in pairs:
+def split_direction_pair(raw_pair: str, cand: dict) -> tuple[str, str]:
+    src = str(cand.get("sourceLanguage", "")).strip()
+    dst = str(cand.get("targetLanguage", "")).strip()
+    if src and dst:
+        return src, dst
     if "-" not in raw_pair:
         raise SystemExit(f"Invalid pair '{raw_pair}': expected hyphenated format like 'en-pl'")
-    src, dst = raw_pair.split("-", 1)
+    parts = raw_pair.split("-", 1)
+    return parts[0], parts[1]
+
+manifest_path = models_dir / "manifest.ini"
+merged_sections = parse_existing_manifest(manifest_path)
+
+for raw_pair in pairs:
     if raw_pair not in models_map:
-        available = ", ".join(sorted(k for k in models_map.keys() if src in k)[:10])
+        prefix = raw_pair.split("-", 1)[0]
+        available = ", ".join(sorted(k for k in models_map.keys() if prefix in k)[:10])
         raise SystemExit(
             f"Pair '{raw_pair}' not found in Mozilla models.json (related: {available})"
         )
 
     cand = pick_candidate(raw_pair, models_map[raw_pair], preferred_arch)
+    src, dst = split_direction_pair(raw_pair, cand)
     files = cand.get("files", {})
     arch = cand.get("architecture", "unknown")
     status = cand.get("releaseStatus", "unknown")
@@ -266,17 +398,17 @@ for raw_pair in pairs:
     peak_est = resident_est * 2
     workspace_est = 64 * 1024 * 1024
 
-    vocabs_rel = ", ".join(str(v.relative_to(models_dir)) for v in vocab_files)
+    vocabs_rel = ", ".join(v.relative_to(models_dir).as_posix() for v in vocab_files)
     sec = [
         f"[model.{raw_pair}]",
         "engine = bergamot",
         f"version = {version}",
         f"pairs = {src}->{dst}",
-        f"model = {model_file.relative_to(models_dir)}",
+        f"model = {model_file.relative_to(models_dir).as_posix()}",
         f"vocab = {vocabs_rel}",
     ]
     if shortlist_file:
-        sec.append(f"shortlist = {shortlist_file.relative_to(models_dir)}")
+        sec.append(f"shortlist = {shortlist_file.relative_to(models_dir).as_posix()}")
     sec.extend([
         f"resident_memory_bytes = {resident_est}",
         f"loading_peak_bytes = {peak_est}",
@@ -285,13 +417,19 @@ for raw_pair in pairs:
         "max_input_bytes = 16384",
         "",
     ])
-    manifest_sections.append("\n".join(sec))
+    merged_sections[raw_pair] = "\n".join(sec)
 
-manifest_path = models_dir / "manifest.ini"
+header = (
+    "# Auto-generated by scripts/setup_bergamot.sh from Mozilla official GCS translations registry\n"
+)
 manifest_tmp = models_dir / "manifest.ini.tmp"
-manifest_tmp.write_text("\n".join(manifest_sections), encoding="utf-8", newline="\n")
+manifest_tmp.write_text(
+    header + "\n" + "\n".join(merged_sections.values()),
+    encoding="utf-8",
+    newline="\n",
+)
 manifest_tmp.replace(manifest_path)
-print(f"==> Wrote {manifest_path}")
+print(f"==> Wrote {manifest_path} ({len(merged_sections)} model section(s))")
 PYEOF
 fi
 

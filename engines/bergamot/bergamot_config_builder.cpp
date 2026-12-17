@@ -23,8 +23,13 @@ std::string to_ascii_lower(std::string_view sv) {
     return out;
 }
 
+std::string path_to_generic_utf8(const std::filesystem::path& path) {
+    const auto u8 = path.generic_u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
+
 Result<std::string> yaml_quote_path(const std::filesystem::path& path, std::string_view engine_id) {
-    const std::string raw = path.generic_string();
+    const std::string raw = path_to_generic_utf8(path);
     if (raw.empty()) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "Bergamot artifact path must not be empty", std::string(engine_id)};
@@ -67,7 +72,10 @@ bool is_valid_bergamot_gemm_precision(std::string_view precision) noexcept {
 }
 
 std::string detect_bergamot_gemm_precision(const std::filesystem::path& model_file) {
-    const std::string lower_name = to_ascii_lower(model_file.filename().string());
+    const std::string lower_name = to_ascii_lower(path_to_generic_utf8(model_file.filename()));
+    if (lower_name.find("intgemm16") != std::string::npos) {
+        return "int16";
+    }
     if (lower_name.find("intgemm") != std::string::npos) {
         if (lower_name.find("alphas") != std::string::npos) {
             return "int8shiftAlphaAll";

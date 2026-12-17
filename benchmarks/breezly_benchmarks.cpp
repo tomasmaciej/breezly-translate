@@ -2,8 +2,8 @@
 #include <cstddef>
 #include <cstring>
 #include <iostream>
-#include <stdexcept>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>

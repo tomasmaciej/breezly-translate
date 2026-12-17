@@ -10,7 +10,9 @@ public final class BreezlyMlKitModelHelper {
 
     public init() {}
 
-    /// Resolves a BCP-47 tag (e.g. "pl", "en-US", "zh-Hant") to an ML Kit `TranslateLanguage`.
+    /// Resolves a BCP-47 tag (e.g. "pl", "en-US", "zh-Hans") to an ML Kit `TranslateLanguage`.
+    /// Strips region subtags (2 letters / 3 digits) and maps "zh-Hans" to Simplified Chinese
+    /// (`zh`), without silently downgrading distinct 4-letter scripts such as "zh-Hant".
     public static func resolveLanguage(_ tag: String) -> TranslateLanguage? {
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -25,8 +27,12 @@ public final class BreezlyMlKitModelHelper {
         if supportedLanguages.contains(lowerLang) {
             return lowerLang
         }
-        if let dash = lower.firstIndex(of: "-") {
-            let base = TranslateLanguage(rawValue: String(lower[..<dash]))
+        if lower == "zh-hans" || lower.hasPrefix("zh-hans-") {
+            return supportedLanguages.contains(.chinese) ? .chinese : nil
+        }
+        let parts = lower.split(separator: "-")
+        if parts.count >= 2 && (parts[1].count == 2 || parts[1].count == 3) {
+            let base = TranslateLanguage(rawValue: String(parts[0]))
             if supportedLanguages.contains(base) {
                 return base
             }

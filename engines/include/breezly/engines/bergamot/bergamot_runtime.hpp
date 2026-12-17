@@ -22,6 +22,10 @@ struct BergamotRuntimeConfig {
     std::string gemm_precision;
     // Enable Bergamot's native HTML tag preservation mode (requires soft alignment).
     bool html_mode = false;
+    // Security opt-in: a manifest 'config = ...' YAML file is passed directly to Marian and can
+    // override runtime_config or reference paths outside ModelManifest's sandbox. Only enable for
+    // trusted manifests.
+    bool allow_external_config_file = false;
 };
 
 // Active loaded Bergamot/Marian model session.

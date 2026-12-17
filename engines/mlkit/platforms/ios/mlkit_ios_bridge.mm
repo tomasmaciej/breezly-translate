@@ -8,6 +8,7 @@
 #import <MLKitCommon/MLKitCommon.h>
 #import <MLKitTranslate/MLKitTranslate.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstring>
 #include <list>
@@ -16,6 +17,7 @@
 #include <new>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 namespace breezly::engines {
 namespace {
@@ -34,8 +36,10 @@ std::string ns_string_to_utf8(NSString* str) {
     return raw ? std::string(raw) : std::string{};
 }
 
-// Resolves a Breezly BCP-47 tag (e.g. "en", "pl", "zh-Hant") against MLKTranslateAllLanguages().
-// Falls back to lowercase and primary language subtag when ML Kit does not distinguish scripts.
+// Resolves a Breezly BCP-47 tag (e.g. "en", "pl", "en-US", "zh-Hans") against
+// MLKTranslateAllLanguages(). Strips region subtags (2-letter or 3-digit) and maps "zh-hans" to
+// ML Kit's Simplified Chinese ("zh"), while refusing to silently downgrade distinct 4-letter
+// scripts such as "zh-Hant" to Simplified Chinese.
 MLKTranslateLanguage resolve_mlkit_language(const char* raw_code) {
     if (!raw_code || raw_code[0] == '\0') {
         return nil;
@@ -54,10 +58,22 @@ MLKTranslateLanguage resolve_mlkit_language(const char* raw_code) {
     if (lower_match != nil) {
         return lower_match;
     }
+    // ML Kit's built-in "zh" model produces Simplified Chinese (Hans).
+    if ([lower isEqualToString:@"zh-hans"] || [lower hasPrefix:@"zh-hans-"]) {
+        return [all member:MLKTranslateLanguageChinese];
+    }
     const NSRange dash = [lower rangeOfString:@"-"];
     if (dash.location != NSNotFound && dash.location > 0) {
         NSString* base = [lower substringToIndex:dash.location];
-        return [all member:base];
+        NSString* rest = [lower substringFromIndex:(dash.location + 1)];
+        const NSRange next_dash = [rest rangeOfString:@"-"];
+        NSString* second = (next_dash.location == NSNotFound)
+                               ? rest
+                               : [rest substringToIndex:next_dash.location];
+        // Strip region subtags (2 letters or 3 digits); do NOT silently strip 4-letter scripts.
+        if (second.length == 2 || second.length == 3) {
+            return [all member:base];
+        }
     }
     return nil;
 }
@@ -73,30 +89,21 @@ bool is_language_downloaded(MLKTranslateLanguage lang) {
     return [[MLKModelManager modelManager] isModelDownloaded:model];
 }
 
-struct IosMlKitContext {
-    explicit IosMlKitContext(IosMlKitBridgeConfig cfg) : config(cfg) {}
-
-    IosMlKitBridgeConfig config;
+// Shared download counter tracker kept alive by both IosMlKitContext and in-flight GCD completion
+// blocks so a timed-out download still decrements accurately even if the bridge is destroyed.
+struct DownloadTracker {
     std::mutex mutex;
-    // Per-language active download ref-counts (ML Kit downloads models per non-English language).
     std::unordered_map<std::string, std::size_t> active_downloads;
 
-    // Bounded LRU cache of MLKTranslator instances keyed by "src->dst".
-    // Under ARC, callers receive a strong local reference so eviction never destroys an
-    // MLKTranslator while an async translate/download call is in flight.
-    using LruEntry = std::pair<std::string, __strong MLKTranslator*>;
-    std::list<LruEntry> lru_list;
-    std::unordered_map<std::string, std::list<LruEntry>::iterator> lru_index;
-
-    void adjust_download_count_locked(MLKTranslateLanguage lang, int delta) {
-        if ([lang isEqualToString:MLKTranslateLanguageEnglish]) {
+    void adjust(const std::string& lang_key, int delta) {
+        if (lang_key.empty()) {
             return;
         }
-        const std::string key = ns_string_to_utf8(lang);
+        std::lock_guard lock(mutex);
         if (delta > 0) {
-            active_downloads[key] += static_cast<std::size_t>(delta);
+            active_downloads[lang_key] += static_cast<std::size_t>(delta);
         } else if (delta < 0) {
-            auto it = active_downloads.find(key);
+            auto it = active_downloads.find(lang_key);
             if (it != active_downloads.end()) {
                 const auto dec = static_cast<std::size_t>(-delta);
                 if (it->second <= dec) {
@@ -108,45 +115,85 @@ struct IosMlKitContext {
         }
     }
 
-    bool is_lang_downloading_locked(MLKTranslateLanguage lang) const {
-        if ([lang isEqualToString:MLKTranslateLanguageEnglish]) {
+    bool is_downloading(const std::string& lang_key) {
+        if (lang_key.empty()) {
             return false;
         }
-        const auto it = active_downloads.find(ns_string_to_utf8(lang));
-        return it != active_downloads.end() && it->second > 0;
-    }
-
-    MLKTranslator* get_or_create_translator(MLKTranslateLanguage src, MLKTranslateLanguage dst) {
-        const std::string key = ns_string_to_utf8(src) + "->" + ns_string_to_utf8(dst);
         std::lock_guard lock(mutex);
-        auto it = lru_index.find(key);
-        if (it != lru_index.end()) {
-            lru_list.splice(lru_list.begin(), lru_list, it->second);
-            return it->second->second;
-        }
-
-        MLKTranslatorOptions* options =
-            [[MLKTranslatorOptions alloc] initWithSourceLanguage:src targetLanguage:dst];
-        MLKTranslator* translator = [MLKTranslator translatorWithOptions:options];
-        if (!translator) {
-            return nil;
-        }
-
-        lru_list.emplace_front(key, translator);
-        lru_index[key] = lru_list.begin();
-        const std::size_t cap =
-            config.max_cached_translators > 0 ? config.max_cached_translators : 1;
-        while (lru_list.size() > cap) {
-            lru_index.erase(lru_list.back().first);
-            lru_list.pop_back();
-        }
-        return translator;
+        const auto it = active_downloads.find(lang_key);
+        return it != active_downloads.end() && it->second > 0;
     }
 };
 
+struct IosMlKitContext {
+    explicit IosMlKitContext(IosMlKitBridgeConfig cfg)
+        : config(cfg), downloads(std::make_shared<DownloadTracker>()) {}
+
+    IosMlKitBridgeConfig config;
+    std::shared_ptr<DownloadTracker> downloads;
+    std::mutex mutex;
+
+    // Bounded LRU cache of MLKTranslator instances keyed by "src->dst".
+    // Under ARC, callers receive a strong local reference and evicted translators are released
+    // outside mutex so -dealloc never runs while holding ctx->mutex.
+    using LruEntry = std::pair<std::string, __strong MLKTranslator*>;
+    std::list<LruEntry> lru_list;
+    std::unordered_map<std::string, std::list<LruEntry>::iterator> lru_index;
+
+    MLKTranslator* get_or_create_translator(MLKTranslateLanguage src, MLKTranslateLanguage dst) {
+        const std::string key = ns_string_to_utf8(src) + "->" + ns_string_to_utf8(dst);
+        std::vector<__strong MLKTranslator*> evicted;
+        MLKTranslator* result = nil;
+        {
+            std::lock_guard lock(mutex);
+            auto it = lru_index.find(key);
+            if (it != lru_index.end()) {
+                lru_list.splice(lru_list.begin(), lru_list, it->second);
+                return it->second->second;
+            }
+
+            MLKTranslatorOptions* options =
+                [[MLKTranslatorOptions alloc] initWithSourceLanguage:src targetLanguage:dst];
+            MLKTranslator* translator = [MLKTranslator translatorWithOptions:options];
+            if (!translator) {
+                return nil;
+            }
+
+            lru_list.emplace_front(key, translator);
+            lru_index[key] = lru_list.begin();
+            const std::size_t cap =
+                config.max_cached_translators > 0 ? config.max_cached_translators : 1;
+            while (lru_list.size() > cap) {
+                evicted.push_back(lru_list.back().second);
+                lru_index.erase(lru_list.back().first);
+                lru_list.pop_back();
+            }
+            result = translator;
+        }
+        // Release evicted translators outside ctx->mutex.
+        evicted.clear();
+        return result;
+    }
+};
+
+std::string non_english_download_key(MLKTranslateLanguage lang) {
+    if (!lang || [lang isEqualToString:MLKTranslateLanguageEnglish]) {
+        return {};
+    }
+    return ns_string_to_utf8(lang);
+}
+
 bool ios_supports_language(void*, const char* lang_code) {
     @autoreleasepool {
-        return resolve_mlkit_language(lang_code) != nil;
+        try {
+            @try {
+                return resolve_mlkit_language(lang_code) != nil;
+            } @catch (NSException*) {
+                return false;
+            }
+        } catch (...) {
+            return false;
+        }
     }
 }
 
@@ -156,20 +203,29 @@ int ios_model_status(void* user_data, const char* source_lang, const char* targe
         return kStatusError;
     }
     @autoreleasepool {
-        MLKTranslateLanguage src = resolve_mlkit_language(source_lang);
-        MLKTranslateLanguage dst = resolve_mlkit_language(target_lang);
-        if (!src || !dst || [src isEqualToString:dst]) {
-            return kStatusUnavailable;
+        try {
+            @try {
+                MLKTranslateLanguage src = resolve_mlkit_language(source_lang);
+                MLKTranslateLanguage dst = resolve_mlkit_language(target_lang);
+                if (!src || !dst || [src isEqualToString:dst]) {
+                    return kStatusUnavailable;
+                }
+                const bool src_ready = is_language_downloaded(src);
+                const bool dst_ready = is_language_downloaded(dst);
+                if (src_ready && dst_ready) {
+                    return kStatusDownloaded;
+                }
+                const bool src_busy =
+                    !src_ready && ctx->downloads->is_downloading(non_english_download_key(src));
+                const bool dst_busy =
+                    !dst_ready && ctx->downloads->is_downloading(non_english_download_key(dst));
+                return (src_busy || dst_busy) ? kStatusDownloading : kStatusNotDownloaded;
+            } @catch (NSException*) {
+                return kStatusError;
+            }
+        } catch (...) {
+            return kStatusError;
         }
-        const bool src_ready = is_language_downloaded(src);
-        const bool dst_ready = is_language_downloaded(dst);
-        if (src_ready && dst_ready) {
-            return kStatusDownloaded;
-        }
-        std::lock_guard lock(ctx->mutex);
-        const bool src_busy = !src_ready && ctx->is_lang_downloading_locked(src);
-        const bool dst_busy = !dst_ready && ctx->is_lang_downloading_locked(dst);
-        return (src_busy || dst_busy) ? kStatusDownloading : kStatusNotDownloaded;
     }
 }
 
@@ -180,62 +236,89 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
         return kStatusError;
     }
     @autoreleasepool {
-        // ML Kit iOS delivers completion blocks on the main queue; blocking on main would deadlock.
-        if ([NSThread isMainThread]) {
-            return kStatusError;
-        }
-        MLKTranslateLanguage src = resolve_mlkit_language(source_lang);
-        MLKTranslateLanguage dst = resolve_mlkit_language(target_lang);
-        if (!src || !dst || [src isEqualToString:dst]) {
-            return kStatusError;
-        }
-        MLKTranslator* translator = ctx->get_or_create_translator(src, dst);
-        if (!translator) {
-            return kStatusError;
-        }
+        try {
+            @try {
+                // ML Kit iOS delivers completion blocks on the main queue; blocking on main would
+                // deadlock.
+                if ([NSThread isMainThread]) {
+                    return kStatusError;
+                }
+                MLKTranslateLanguage src = resolve_mlkit_language(source_lang);
+                MLKTranslateLanguage dst = resolve_mlkit_language(target_lang);
+                if (!src || !dst || [src isEqualToString:dst]) {
+                    return kStatusError;
+                }
+                MLKTranslator* translator = ctx->get_or_create_translator(src, dst);
+                if (!translator) {
+                    return kStatusError;
+                }
 
-        {
-            std::lock_guard lock(ctx->mutex);
-            ctx->adjust_download_count_locked(src, +1);
-            ctx->adjust_download_count_locked(dst, +1);
-        }
-        struct ActiveDownloadGuard {
-            IosMlKitContext* c;
-            __strong MLKTranslateLanguage s;
-            __strong MLKTranslateLanguage d;
-            ~ActiveDownloadGuard() {
-                std::lock_guard lock(c->mutex);
-                c->adjust_download_count_locked(s, -1);
-                c->adjust_download_count_locked(d, -1);
-            }
-        } guard{ctx, src, dst};
+                struct DownloadState {
+                    std::shared_ptr<DownloadTracker> tracker;
+                    std::string src_key;
+                    std::string dst_key;
+                    std::atomic<bool> released{false};
+                    bool succeeded = false;
 
-        // Heap-allocated state prevents use-after-free if the completion block fires after timeout.
-        // We only read `state->succeeded` when `wait_rc == 0` (after semaphore happens-before).
-        struct DownloadState {
-            bool succeeded = false;
-        };
-        auto state = std::make_shared<DownloadState>();
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                    void release_once() noexcept {
+                        if (!released.exchange(true, std::memory_order_acq_rel)) {
+                            try {
+                                tracker->adjust(src_key, -1);
+                                tracker->adjust(dst_key, -1);
+                            } catch (...) {
+                            }
+                        }
+                    }
 
-        MLKModelDownloadConditions* conditions = [[MLKModelDownloadConditions alloc]
-            initWithAllowsCellularAccess:(require_wifi ? NO : YES)
-             allowsBackgroundDownloading:(ctx->config.allow_background_downloading ? YES : NO)];
+                    ~DownloadState() {
+                        release_once();
+                    }
+                };
+                auto state = std::make_shared<DownloadState>();
+                state->tracker = ctx->downloads;
+                state->src_key = non_english_download_key(src);
+                state->dst_key = non_english_download_key(dst);
+                state->tracker->adjust(state->src_key, +1);
+                state->tracker->adjust(state->dst_key, +1);
 
-        [translator downloadModelIfNeededWithConditions:conditions
+                dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                MLKModelDownloadConditions* conditions = [[MLKModelDownloadConditions alloc]
+                    initWithAllowsCellularAccess:(require_wifi ? NO : YES)
+                     allowsBackgroundDownloading:(ctx->config.allow_background_downloading ? YES
+                                                                                           : NO)];
+
+                MLKTranslator* strong_translator = translator;
+                [translator
+                    downloadModelIfNeededWithConditions:conditions
                                              completion:^(NSError* _Nullable error) {
-                                                 state->succeeded = (error == nil);
+                                                 (void)strong_translator;
+                                                 try {
+                                                     @try {
+                                                         state->succeeded = (error == nil);
+                                                     } @catch (NSException*) {
+                                                         state->succeeded = false;
+                                                     }
+                                                 } catch (...) {
+                                                     state->succeeded = false;
+                                                 }
+                                                 state->release_once();
                                                  dispatch_semaphore_signal(sem);
                                              }];
 
-        const int64_t timeout_ns =
-            static_cast<int64_t>(ctx->config.download_timeout_seconds) * NSEC_PER_SEC;
-        const long wait_rc =
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeout_ns));
-        if (wait_rc != 0 || !state->succeeded) {
+                const int64_t timeout_ns =
+                    static_cast<int64_t>(ctx->config.download_timeout_seconds) * NSEC_PER_SEC;
+                const long wait_rc =
+                    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeout_ns));
+                if (wait_rc != 0 || !state->succeeded) {
+                    return kStatusError;
+                }
+                return 0;
+            } @catch (NSException*) {
+                return kStatusError;
+            }
+        } catch (...) {
             return kStatusError;
         }
-        return 0;
     }
 }
 
@@ -256,74 +339,98 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
     }
 
     @autoreleasepool {
-        if ([NSThread isMainThread]) {
-            return kStatusError;
-        }
-        MLKTranslateLanguage src = resolve_mlkit_language(source_lang);
-        MLKTranslateLanguage dst = resolve_mlkit_language(target_lang);
-        if (!src || !dst || [src isEqualToString:dst]) {
-            return kStatusError;
-        }
-        MLKTranslator* translator = ctx->get_or_create_translator(src, dst);
-        if (!translator) {
-            return kStatusError;
-        }
+        try {
+            @try {
+                if ([NSThread isMainThread]) {
+                    return kStatusError;
+                }
+                MLKTranslateLanguage src = resolve_mlkit_language(source_lang);
+                MLKTranslateLanguage dst = resolve_mlkit_language(target_lang);
+                if (!src || !dst || [src isEqualToString:dst]) {
+                    return kStatusError;
+                }
+                MLKTranslator* translator = ctx->get_or_create_translator(src, dst);
+                if (!translator) {
+                    return kStatusError;
+                }
 
-        NSString* input = [[NSString alloc] initWithBytes:text
-                                                   length:text_len
-                                                 encoding:NSUTF8StringEncoding];
-        if (!input) {
-            return kStatusError;
-        }
+                NSString* input = [[NSString alloc] initWithBytes:text
+                                                           length:text_len
+                                                         encoding:NSUTF8StringEncoding];
+                if (!input) {
+                    return kStatusError;
+                }
 
-        // Heap-allocated state prevents use-after-free if the completion block fires after timeout.
-        // We only read `state` fields when `wait_rc == 0` (after semaphore happens-before).
-        struct TranslateState {
-            bool succeeded = false;
-            std::string utf8_result;
-        };
-        auto state = std::make_shared<TranslateState>();
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                struct TranslateState {
+                    bool succeeded = false;
+                    std::string utf8_result;
+                };
+                auto state = std::make_shared<TranslateState>();
+                dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 
-        [translator translateText:input
+                MLKTranslator* strong_translator = translator;
+                [translator
+                    translateText:input
                        completion:^(NSString* _Nullable translated, NSError* _Nullable error) {
-                           if (error == nil && translated != nil) {
-                               NSData* utf8 = [translated dataUsingEncoding:NSUTF8StringEncoding];
-                               if (utf8 != nil) {
-                                   if (utf8.length > 0 && utf8.bytes != nullptr) {
-                                       state->utf8_result.assign(
-                                           static_cast<const char*>(utf8.bytes), utf8.length);
+                           (void)strong_translator;
+                           try {
+                               @try {
+                                   if (error == nil && translated != nil) {
+                                       NSData* utf8 =
+                                           [translated dataUsingEncoding:NSUTF8StringEncoding];
+                                       if (utf8 != nil) {
+                                           if (utf8.length > 0 && utf8.bytes != nullptr) {
+                                               state->utf8_result.assign(
+                                                   static_cast<const char*>(utf8.bytes),
+                                                   utf8.length);
+                                           }
+                                           state->succeeded = true;
+                                       }
                                    }
-                                   state->succeeded = true;
+                               } @catch (NSException*) {
+                                   state->succeeded = false;
+                                   state->utf8_result.clear();
                                }
+                           } catch (...) {
+                               state->succeeded = false;
+                               state->utf8_result.clear();
                            }
                            dispatch_semaphore_signal(sem);
                        }];
 
-        const int64_t timeout_ns =
-            static_cast<int64_t>(ctx->config.translate_timeout_seconds) * NSEC_PER_SEC;
-        const long wait_rc =
-            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeout_ns));
-        if (wait_rc != 0 || !state->succeeded) {
+                const int64_t timeout_ns =
+                    static_cast<int64_t>(ctx->config.translate_timeout_seconds) * NSEC_PER_SEC;
+                const long wait_rc =
+                    dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeout_ns));
+                if (wait_rc != 0 || !state->succeeded) {
+                    return kStatusError;
+                }
+
+                const std::size_t out_len = state->utf8_result.size();
+                *out_written = out_len;
+                if (!out_buf || out_cap <= out_len) {
+                    return -2;
+                }
+                if (out_len > 0) {
+                    std::memcpy(out_buf, state->utf8_result.data(), out_len);
+                }
+                out_buf[out_len] = '\0';
+                return 0;
+            } @catch (NSException*) {
+                return kStatusError;
+            }
+        } catch (...) {
             return kStatusError;
         }
-
-        const std::size_t out_len = state->utf8_result.size();
-        *out_written = out_len;
-        if (!out_buf || out_cap <= out_len) {
-            return -2;
-        }
-        if (out_len > 0) {
-            std::memcpy(out_buf, state->utf8_result.data(), out_len);
-        }
-        out_buf[out_len] = '\0';
-        return 0;
     }
 }
 
 void ios_destroy(void* user_data) {
     @autoreleasepool {
-        delete static_cast<IosMlKitContext*>(user_data);
+        try {
+            delete static_cast<IosMlKitContext*>(user_data);
+        } catch (...) {
+        }
     }
 }
 
@@ -339,20 +446,24 @@ Result<MlKitCBridgeVtable> make_ios_mlkit_c_bridge_vtable(IosMlKitBridgeConfig c
         };
     }
 
-    std::unique_ptr<IosMlKitContext> ctx(new (std::nothrow) IosMlKitContext(config));
-    if (!ctx) {
+    try {
+        auto ctx = std::make_unique<IosMlKitContext>(config);
+        MlKitCBridgeVtable vtable{};
+        vtable.supports_language = &ios_supports_language;
+        vtable.model_status = &ios_model_status;
+        vtable.ensure_downloaded = &ios_ensure_downloaded;
+        vtable.translate = &ios_translate;
+        vtable.destroy_user_data = &ios_destroy;
+        vtable.user_data = ctx.release();
+        return vtable;
+    } catch (const std::bad_alloc&) {
         return TranslationError{TranslationErrorCode::insufficient_memory,
                                 "Failed to allocate iOS ML Kit bridge context", "google_mlkit"};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::internal_error,
+                                "Unexpected error creating iOS ML Kit bridge context",
+                                "google_mlkit"};
     }
-
-    MlKitCBridgeVtable vtable{};
-    vtable.supports_language = &ios_supports_language;
-    vtable.model_status = &ios_model_status;
-    vtable.ensure_downloaded = &ios_ensure_downloaded;
-    vtable.translate = &ios_translate;
-    vtable.destroy_user_data = &ios_destroy;
-    vtable.user_data = ctx.release();
-    return vtable;
 }
 
 Result<std::shared_ptr<IMlKitPlatformBridge>> make_ios_mlkit_bridge(IosMlKitBridgeConfig config) {

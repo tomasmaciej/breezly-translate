@@ -24,6 +24,18 @@ jint attach_current_thread_impl(JavaVM* jvm, jint (JavaVM::*fn)(EnvArg**, void*)
     }
 }
 
+// Auto-detaches native C++ worker threads from the JVM upon thread exit so repeated JNI calls
+// avoid per-call AttachCurrentThread/DetachCurrentThread overhead in ART.
+struct ThreadLocalJniAttachment {
+    JavaVM* jvm = nullptr;
+
+    ~ThreadLocalJniAttachment() {
+        if (jvm) {
+            jvm->DetachCurrentThread();
+        }
+    }
+};
+
 class JniEnvScope {
    public:
     explicit JniEnvScope(JavaVM* jvm) noexcept : jvm_(jvm) {
@@ -39,13 +51,18 @@ class JniEnvScope {
             if (attach_current_thread_impl(jvm_, &JavaVM::AttachCurrentThread, &attached_env) ==
                 JNI_OK) {
                 env_ = attached_env;
-                attached_ = true;
+                thread_local ThreadLocalJniAttachment tl_attach;
+                if (tl_attach.jvm == nullptr || tl_attach.jvm == jvm_) {
+                    tl_attach.jvm = jvm_;
+                } else {
+                    detach_on_exit_ = true;
+                }
             }
         }
     }
 
     ~JniEnvScope() {
-        if (attached_ && jvm_) {
+        if (detach_on_exit_ && jvm_) {
             jvm_->DetachCurrentThread();
         }
     }
@@ -63,7 +80,7 @@ class JniEnvScope {
    private:
     JavaVM* jvm_ = nullptr;
     JNIEnv* env_ = nullptr;
-    bool attached_ = false;
+    bool detach_on_exit_ = false;
 };
 
 template <typename JRef>

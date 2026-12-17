@@ -1,5 +1,6 @@
 #include "breezly/engines/mlkit/mlkit_engine.hpp"
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <utility>
@@ -87,11 +88,11 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
             return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled", {}};
         }
         constexpr std::size_t kMaxCallbackOutputBytes = 16 * 1024 * 1024;
-        std::size_t capacity = 64;
-        if (text.size() <= (kMaxCallbackOutputBytes - 64) / 2) {
-            capacity = text.size() * 2 + 64;
+        std::size_t capacity = 256;
+        if (text.size() <= (kMaxCallbackOutputBytes - 64) / 4) {
+            capacity = std::max<std::size_t>(256, text.size() * 4 + 64);
         } else {
-            capacity = kMaxCallbackOutputBytes;
+            capacity = kMaxCallbackOutputBytes + 1;
         }
         std::string buffer(capacity, '\0');
         std::size_t written = 0;
@@ -99,8 +100,11 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
                                           mlkit_pair.target.c_str(), text.data(), text.size(),
                                           buffer.data(), buffer.size(), &written);
         if (rc == -2 && written >= buffer.size()) {
-            if (written >= kMaxCallbackOutputBytes ||
-                written == std::numeric_limits<std::size_t>::max()) {
+            if (stop.stop_requested()) {
+                return TranslationError{
+                    TranslationErrorCode::cancelled, "Translation cancelled", {}};
+            }
+            if (written > kMaxCallbackOutputBytes) {
                 return TranslationError{TranslationErrorCode::translation_failed,
                                         "ML Kit platform bridge requested output exceeding safety "
                                         "limit",
@@ -121,7 +125,7 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
                                     "ML Kit platform bridge translation failed",
                                     {}};
         }
-        if (written > buffer.size()) {
+        if (written >= buffer.size()) {
             return TranslationError{TranslationErrorCode::internal_error,
                                     "ML Kit platform bridge reported invalid output length",
                                     {}};
@@ -184,9 +188,11 @@ class MlKitTranslationModel final : public ITranslationModel {
     LanguagePair mlkit_pair_;
 };
 
-LanguagePair to_mlkit_pair(const LanguagePair& canonical) {
-    return LanguagePair{to_mlkit_language_code(canonical.source),
-                        to_mlkit_language_code(canonical.target)};
+LanguagePair to_mlkit_pair(const IMlKitPlatformBridge& bridge, const LanguagePair& canonical) {
+    return LanguagePair{
+        bridge.canonicalize_language(to_mlkit_language_code(canonical.source)),
+        bridge.canonicalize_language(to_mlkit_language_code(canonical.target)),
+    };
 }
 
 }  // namespace
@@ -217,13 +223,23 @@ Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(MlKitCBridgeVt
                                 "translate callbacks",
                                 {}};
     }
-    auto destroy_cb = vtable.destroy_user_data;
-    vtable.destroy_user_data = nullptr;
-    auto state = std::make_shared<CBridgeState>(vtable);
-    auto bridge = std::make_shared<CCallbackMlKitBridge>(state);
-    // Commit ownership of user_data only after all allocations succeed.
-    state->vtable.destroy_user_data = destroy_cb;
-    return std::shared_ptr<IMlKitPlatformBridge>(std::move(bridge));
+    try {
+        auto destroy_cb = vtable.destroy_user_data;
+        vtable.destroy_user_data = nullptr;
+        auto state = std::make_shared<CBridgeState>(vtable);
+        auto bridge = std::make_shared<CCallbackMlKitBridge>(state);
+        // Commit ownership of user_data only after all allocations succeed.
+        state->vtable.destroy_user_data = destroy_cb;
+        return std::shared_ptr<IMlKitPlatformBridge>(std::move(bridge));
+    } catch (const std::bad_alloc&) {
+        return TranslationError{TranslationErrorCode::insufficient_memory,
+                                "Failed to allocate ML Kit C bridge",
+                                {}};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::internal_error,
+                                "Unexpected exception while creating ML Kit C bridge",
+                                {}};
+    }
 }
 
 MlKitEngine::MlKitEngine(std::shared_ptr<IMlKitPlatformBridge> bridge, std::string engine_id,
@@ -242,13 +258,23 @@ Result<std::shared_ptr<MlKitEngine>> MlKitEngine::create(
         return TranslationError{TranslationErrorCode::engine_unavailable,
                                 "ML Kit platform bridge must not be null", config.engine_id};
     }
-    if (config.engine_id.empty() || config.model_version.empty() || config.max_concurrency == 0) {
+    if (config.engine_id.empty() || config.model_version.empty() || config.max_concurrency == 0 ||
+        (config.max_input_bytes && *config.max_input_bytes == 0)) {
         return TranslationError{TranslationErrorCode::invalid_argument, "Invalid MlKitEngineConfig",
                                 config.engine_id};
     }
-    return std::shared_ptr<MlKitEngine>(new MlKitEngine(
-        std::move(bridge), std::move(config.engine_id), std::move(config.model_version),
-        config.download_policy, config.max_concurrency, config.max_input_bytes));
+    try {
+        return std::shared_ptr<MlKitEngine>(new MlKitEngine(
+            std::move(bridge), std::move(config.engine_id), std::move(config.model_version),
+            config.download_policy, config.max_concurrency, config.max_input_bytes));
+    } catch (const std::bad_alloc&) {
+        return TranslationError{TranslationErrorCode::insufficient_memory,
+                                "Failed to allocate MlKitEngine", config.engine_id};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::internal_error,
+                                "Unexpected exception while creating MlKitEngine",
+                                config.engine_id};
+    }
 }
 
 EngineDescriptor MlKitEngine::descriptor() const {
@@ -256,13 +282,17 @@ EngineDescriptor MlKitEngine::descriptor() const {
 }
 
 bool MlKitEngine::supports(const LanguagePair& languages) const {
-    const LanguagePair mlkit_pair = to_mlkit_pair(languages);
-    if (mlkit_pair.source.empty() || mlkit_pair.target.empty() ||
-        mlkit_pair.source == mlkit_pair.target) {
+    try {
+        const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, languages);
+        if (mlkit_pair.source.empty() || mlkit_pair.target.empty() ||
+            mlkit_pair.source == mlkit_pair.target) {
+            return false;
+        }
+        return bridge_->supports_language(mlkit_pair.source) &&
+               bridge_->supports_language(mlkit_pair.target);
+    } catch (...) {
         return false;
     }
-    return bridge_->supports_language(mlkit_pair.source) &&
-           bridge_->supports_language(mlkit_pair.target);
 }
 
 Result<ModelDescriptor> MlKitEngine::resolve_model(const LanguagePair& languages) const {
@@ -270,7 +300,7 @@ Result<ModelDescriptor> MlKitEngine::resolve_model(const LanguagePair& languages
         return TranslationError{TranslationErrorCode::unsupported_language_pair,
                                 "ML Kit does not support language pair", engine_id_};
     }
-    const LanguagePair mlkit_pair = to_mlkit_pair(languages);
+    const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, languages);
     ModelDescriptor desc;
     desc.model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
     desc.engine_id = engine_id_;
@@ -297,7 +327,7 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
         return TranslationError{TranslationErrorCode::unsupported_language_pair,
                                 "ML Kit does not support language pair", engine_id_};
     }
-    const LanguagePair mlkit_pair = to_mlkit_pair(requested_pair);
+    const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, requested_pair);
     const std::string expected_model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
     if (model.model_id != expected_model_id) {
         return TranslationError{TranslationErrorCode::invalid_argument,
