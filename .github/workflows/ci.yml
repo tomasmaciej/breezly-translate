@@ -136,6 +136,7 @@ jobs:
           cmake --build build/pkg --parallel
           ctest --test-dir build/pkg --output-on-failure --parallel "$(nproc)"
           cmake --install build/pkg --prefix "$PWD/build/install"
+          test ! -e build/install/include/breezly/core/translation_pipeline.hpp
 
       - name: Verify strict ELF symbol isolation (40 bt_* symbols only)
         run: |
@@ -251,6 +252,29 @@ jobs:
 
       - name: Run budgeted provider example
         run: .\build\Release\breezly_budgeted_provider_example.exe
+
+      - name: Verify Windows install, pkg-config & DLL exports (40 bt_* symbols)
+        shell: pwsh
+        run: |
+          cmake --install build --config Release --prefix "$PWD\build\install"
+          if (Test-Path "build\install\include\breezly\core\translation_pipeline.hpp") {
+            throw "Internal header translation_pipeline.hpp must not be installed"
+          }
+          $pc = Get-Content "build\install\lib\pkgconfig\breezly_c.pc" -Raw
+          if ($pc -notmatch '-lbreezly_c_dll' -or $pc -notmatch '-DBREEZLY_C_SHARED') {
+            throw "Unexpected Windows breezly_c.pc contents:`n$pc"
+          }
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match 'Hostx64\x64' } | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin.exe not found" }
+          $out = & $dumpbin.FullName /EXPORTS "build\install\bin\breezly_c.dll"
+          $syms = $out | ForEach-Object {
+            if ($_ -match '^\s+\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]+\s+(\S+)') { $Matches[1] }
+          }
+          Write-Host "Exported DLL symbol count: $($syms.Count)"
+          if ($syms.Count -ne 40) { throw "Expected 40 exported symbols, got $($syms.Count)" }
+          $bad = $syms | Where-Object { $_ -notmatch '^bt_' }
+          if ($bad) { throw "Unexpected non-bt_ DLL symbols: $($bad -join ', ')" }
 
   bergamot-native:
     name: Linux Native Bergamot SDK (manual)

@@ -2,7 +2,7 @@
 
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
-
+@_breezly_config_jni_find@
 include("${CMAKE_CURRENT_LIST_DIR}/BreezlyTargets.cmake")
-
+@_breezly_config_jni_target@
 check_required_components(Breezly)

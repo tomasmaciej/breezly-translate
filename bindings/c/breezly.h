@@ -15,7 +15,7 @@ extern "C" {
 #else
 #define BT_API __declspec(dllimport)
 #endif
-#elif defined(__GNUC__) || defined(__clang__)
+#elif defined(BREEZLY_C_SHARED) && (defined(__GNUC__) || defined(__clang__))
 #define BT_API __attribute__((visibility("default")))
 #else
 #define BT_API
@@ -71,17 +71,21 @@ typedef struct bt_session bt_session_t;
 typedef struct bt_stream bt_stream_t;
 typedef struct bt_cancel_token bt_cancel_token_t;
 
+/* Extensible input structures include struct_size as their first member.
+ * Always initialize via bt_*_default() (or set struct_size = sizeof(bt_*_t)) before passing. */
 typedef struct bt_translator_config {
+    size_t struct_size;
     size_t max_input_bytes;
     size_t max_output_bytes;
 } bt_translator_config_t;
 
 typedef struct bt_cache_config {
+    size_t struct_size;
     size_t max_entries;
     size_t max_bytes;
 } bt_cache_config_t;
 
-typedef struct bt_cache_stats {
+typedef struct bt_cache_stats_s {
     size_t entries;
     size_t bytes;
     uint64_t hits;
@@ -90,21 +94,27 @@ typedef struct bt_cache_stats {
 } bt_cache_stats_t;
 
 typedef struct bt_placeholder_options {
+    size_t struct_size;
     bool enabled;
     bool protect_braced_variables;
     bool protect_identifiers;
     bool protect_urls;
     bool protect_html_tags;
     bool protect_inline_code;
+    bool protect_printf_tokens;
+    const char* const* custom_literals;
+    size_t custom_literal_count;
 } bt_placeholder_options_t;
 
 typedef struct bt_translation_options {
+    size_t struct_size;
     const bt_glossary_t* glossary;
     bt_placeholder_options_t placeholder_protection;
     bool use_cache;
 } bt_translation_options_t;
 
 typedef struct bt_stream_options {
+    size_t struct_size;
     size_t max_buffer_bytes;
     bt_translation_options_t translation_options;
     /* When used with bt_session_create_stream(), controls whether translation_options.use_cache
@@ -114,6 +124,9 @@ typedef struct bt_stream_options {
 
 typedef struct bt_translation_result {
     char* text;
+    /* Exact byte length of text (excluding the guaranteed trailing NUL terminator), preserving
+     * valid UTF-8 strings that contain embedded NUL bytes. */
+    size_t text_len;
     char* source_language;
     char* target_language;
     char* engine_id;
@@ -157,6 +170,7 @@ typedef bt_status_t (*bt_engine_translate_fn)(void* user_data, const char* text,
 typedef void (*bt_engine_destroy_fn)(void* user_data);
 
 typedef struct bt_engine_vtable {
+    size_t struct_size;
     const char* engine_id;
     const char* model_version;
     size_t max_input_bytes; /* 0 = unlimited */

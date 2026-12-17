@@ -9,6 +9,7 @@ option(BREEZLY_ENABLE_TSAN "Enable ThreadSanitizer (GCC/Clang)" OFF)
 option(BREEZLY_BUILD_C_API "Build C ABI bindings" ON)
 option(BREEZLY_BUILD_SHARED "Build shared C11 ABI library (Breezly::CShared)" OFF)
 option(BREEZLY_INSTALL "Generate install rules, CMake config, and pkg-config files" ${PROJECT_IS_TOP_LEVEL})
+option(BREEZLY_BUILD_TESTS "Build breezly-translate test targets" ${PROJECT_IS_TOP_LEVEL})
 option(BREEZLY_BUILD_BERGAMOT_ENGINE "Build Mozilla Bergamot engine adapter" ON)
 option(BREEZLY_BUILD_MLKIT_ENGINE "Build Google ML Kit engine adapter" ON)
 if(ANDROID)
@@ -72,8 +73,9 @@ endif()
 
 if(BREEZLY_ENABLE_SANITIZERS)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
-        target_compile_options(breezly PUBLIC -fsanitize=address,undefined -fno-omit-frame-pointer)
-        target_link_options(breezly PUBLIC -fsanitize=address,undefined)
+        target_compile_options(breezly PUBLIC
+            "$<BUILD_INTERFACE:-fsanitize=address,undefined;-fno-omit-frame-pointer>")
+        target_link_options(breezly PUBLIC "$<BUILD_INTERFACE:-fsanitize=address,undefined>")
     else()
         message(FATAL_ERROR "Sanitizer option requires GCC or Clang with GNU-style flags")
     endif()
@@ -81,8 +83,9 @@ endif()
 
 if(BREEZLY_ENABLE_TSAN)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
-        target_compile_options(breezly PUBLIC -fsanitize=thread -fno-omit-frame-pointer)
-        target_link_options(breezly PUBLIC -fsanitize=thread)
+        target_compile_options(breezly PUBLIC
+            "$<BUILD_INTERFACE:-fsanitize=thread;-fno-omit-frame-pointer>")
+        target_link_options(breezly PUBLIC "$<BUILD_INTERFACE:-fsanitize=thread>")
     else()
         message(FATAL_ERROR "TSan option requires GCC or Clang with GNU-style flags")
     endif()
@@ -293,11 +296,11 @@ if(BREEZLY_BUILD_C_API)
     endif()
 endif()
 
-if(PROJECT_IS_TOP_LEVEL)
+if(BREEZLY_BUILD_TESTS)
     include(CTest)
 endif()
 
-if(BUILD_TESTING)
+if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
     add_executable(breezly_tests tests/translation_tests.cpp)
     target_link_libraries(breezly_tests PRIVATE Breezly::Core)
     breezly_warnings(breezly_tests)
@@ -390,10 +393,11 @@ if(BUILD_TESTING)
         target_compile_features(breezly_c_api_tests PRIVATE c_std_11)
         target_link_libraries(breezly_c_api_tests PRIVATE Breezly::C)
         breezly_warnings(breezly_c_api_tests)
-        foreach(test_name IN ITEMS basic_and_version validation_and_errors
-                glossary_and_placeholders cache_and_session streaming_and_cancellation
-                uninit_error_and_overflow coverage_defaults_and_edge_cases
-                session_stream_cache_override)
+        set(_breezly_c_api_test_names
+            basic_and_version validation_and_errors glossary_and_placeholders cache_and_session
+            streaming_and_cancellation uninit_error_and_overflow coverage_defaults_and_edge_cases
+            session_stream_cache_override audit_abi_hardening)
+        foreach(test_name IN LISTS _breezly_c_api_test_names)
             add_test(NAME breezly_c_api_${test_name} COMMAND breezly_c_api_tests ${test_name})
             set_tests_properties(breezly_c_api_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()
@@ -403,8 +407,7 @@ if(BUILD_TESTING)
             target_compile_features(breezly_c_shared_tests PRIVATE c_std_11)
             target_link_libraries(breezly_c_shared_tests PRIVATE Breezly::CShared)
             breezly_warnings(breezly_c_shared_tests)
-            foreach(test_name IN ITEMS basic_and_version glossary_and_placeholders
-                    streaming_and_cancellation)
+            foreach(test_name IN LISTS _breezly_c_api_test_names)
                 add_test(NAME breezly_c_shared_${test_name}
                          COMMAND breezly_c_shared_tests ${test_name})
                 set_tests_properties(breezly_c_shared_${test_name} PROPERTIES TIMEOUT 20)
@@ -488,7 +491,10 @@ if(BREEZLY_INSTALL)
 
     install(DIRECTORY src/breezly
         DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-        FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h"
+        FILES_MATCHING
+        PATTERN "*.hpp"
+        PATTERN "*.h"
+        PATTERN "translation_pipeline.hpp" EXCLUDE
     )
     if(_breezly_install_engine_headers)
         install(DIRECTORY engines/include/breezly
@@ -508,15 +514,36 @@ if(BREEZLY_INSTALL)
         DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Breezly"
     )
 
+    if(BREEZLY_BUILD_MLKIT_ENGINE AND BREEZLY_MLKIT_ANDROID_JNI AND NOT ANDROID)
+        set(_breezly_config_jni_find "find_dependency(JNI)
+")
+        set(_breezly_config_jni_target
+            "if(TARGET Breezly::MlKit AND JNI_INCLUDE_DIRS)
+"
+            "    target_include_directories(Breezly::MlKit INTERFACE \${JNI_INCLUDE_DIRS})
+"
+            "endif()
+")
+        string(CONCAT _breezly_config_jni_target ${_breezly_config_jni_target})
+    else()
+        set(_breezly_config_jni_find "")
+        set(_breezly_config_jni_target "")
+    endif()
+
     configure_package_config_file(
         "${CMAKE_CURRENT_SOURCE_DIR}/cmake/BreezlyConfig.cmake.in"
         "${CMAKE_CURRENT_BINARY_DIR}/BreezlyConfig.cmake"
         INSTALL_DESTINATION "${CMAKE_INSTALL_LIBDIR}/cmake/Breezly"
     )
+    if(PROJECT_VERSION_MAJOR EQUAL 0)
+        set(_breezly_version_compat SameMinorVersion)
+    else()
+        set(_breezly_version_compat SameMajorVersion)
+    endif()
     write_basic_package_version_file(
         "${CMAKE_CURRENT_BINARY_DIR}/BreezlyConfigVersion.cmake"
         VERSION ${PROJECT_VERSION}
-        COMPATIBILITY SameMajorVersion
+        COMPATIBILITY ${_breezly_version_compat}
     )
     install(FILES
         "${CMAKE_CURRENT_BINARY_DIR}/BreezlyConfig.cmake"
@@ -525,14 +552,34 @@ if(BREEZLY_INSTALL)
     )
 
     if(BREEZLY_BUILD_C_API AND BREEZLY_BUILD_SHARED)
-        file(RELATIVE_PATH _breezly_pc_rel_prefix
-            "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/pkgconfig"
-            "${CMAKE_INSTALL_PREFIX}"
-        )
-        string(REGEX REPLACE "/$" "" _breezly_pc_rel_prefix "${_breezly_pc_rel_prefix}")
-        if(WIN32)
-            set(_breezly_pc_cflags_extra " -DBREEZLY_C_SHARED")
+        if(IS_ABSOLUTE "${CMAKE_INSTALL_LIBDIR}")
+            set(_breezly_pc_prefix "${CMAKE_INSTALL_PREFIX}")
+            set(_breezly_pc_libdir "${CMAKE_INSTALL_LIBDIR}")
         else()
+            file(RELATIVE_PATH _breezly_pc_rel_prefix
+                "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_LIBDIR}/pkgconfig"
+                "${CMAKE_INSTALL_PREFIX}"
+            )
+            string(REGEX REPLACE "/$" "" _breezly_pc_rel_prefix "${_breezly_pc_rel_prefix}")
+            set(_breezly_pc_prefix "\${pcfiledir}/${_breezly_pc_rel_prefix}")
+            set(_breezly_pc_libdir "\${prefix}/${CMAKE_INSTALL_LIBDIR}")
+        endif()
+        if(IS_ABSOLUTE "${CMAKE_INSTALL_INCLUDEDIR}")
+            set(_breezly_pc_includedir "${CMAKE_INSTALL_INCLUDEDIR}")
+        else()
+            set(_breezly_pc_includedir "\${prefix}/${CMAKE_INSTALL_INCLUDEDIR}")
+        endif()
+        if(WIN32)
+            set(_breezly_pc_lib_name "breezly_c_dll")
+            set(_breezly_pc_libs_private "")
+            set(_breezly_pc_cflags_extra " -DBREEZLY_C_SHARED")
+        elseif(APPLE)
+            set(_breezly_pc_lib_name "breezly_c")
+            set(_breezly_pc_libs_private "")
+            set(_breezly_pc_cflags_extra "")
+        else()
+            set(_breezly_pc_lib_name "breezly_c")
+            set(_breezly_pc_libs_private " -lpthread")
             set(_breezly_pc_cflags_extra "")
         endif()
         configure_file(
@@ -554,6 +601,7 @@ if(PROJECT_IS_TOP_LEVEL)
         "${PROJECT_SOURCE_DIR}/src/*.cpp" "${PROJECT_SOURCE_DIR}/src/*.c"
         "${PROJECT_SOURCE_DIR}/engines/*.hpp" "${PROJECT_SOURCE_DIR}/engines/*.h"
         "${PROJECT_SOURCE_DIR}/engines/*.cpp" "${PROJECT_SOURCE_DIR}/engines/*.c"
+        "${PROJECT_SOURCE_DIR}/engines/*.mm"
         "${PROJECT_SOURCE_DIR}/bindings/*.hpp" "${PROJECT_SOURCE_DIR}/bindings/*.h"
         "${PROJECT_SOURCE_DIR}/bindings/*.cpp" "${PROJECT_SOURCE_DIR}/bindings/*.c"
         "${PROJECT_SOURCE_DIR}/benchmarks/*.hpp" "${PROJECT_SOURCE_DIR}/benchmarks/*.cpp"

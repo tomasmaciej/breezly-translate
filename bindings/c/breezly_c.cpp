@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
@@ -29,6 +30,7 @@ struct bt_cache {
 
 struct bt_translator {
     breezly::Translator impl;
+    breezly::TranslatorConfig config;
 };
 
 struct bt_session {
@@ -158,32 +160,64 @@ std::stop_token get_stop_token(const bt_cancel_token_t* token) noexcept {
     return token ? token->source.get_token() : std::stop_token{};
 }
 
-TranslationOptions convert_options(const bt_translation_options_t* c_opts) {
-    TranslationOptions opts;
+bt_status_t convert_options(const bt_translation_options_t* c_opts, bool snapshot_glossary,
+                            TranslationOptions& out_opts, bt_error_t* out_error) {
+    out_opts = TranslationOptions{};
     if (!c_opts) {
-        return opts;
+        return BT_OK;
+    }
+    if (c_opts->struct_size != sizeof(bt_translation_options_t)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid bt_translation_options_t struct_size");
+    }
+    if (c_opts->placeholder_protection.struct_size != sizeof(bt_placeholder_options_t)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid bt_placeholder_options_t struct_size");
     }
     if (c_opts->glossary) {
-        // Snapshot the glossary so subsequent bt_glossary_add_rule() calls cannot race with
-        // active TranslationSession or TranslationStream instances.
-        opts.glossary = std::make_shared<Glossary>(*c_opts->glossary->impl);
+        if (snapshot_glossary) {
+            // Snapshot the glossary so subsequent bt_glossary_add_rule() calls cannot race with
+            // active TranslationSession or TranslationStream instances.
+            out_opts.glossary = std::make_shared<Glossary>(*c_opts->glossary->impl);
+        } else {
+            // Synchronous bt_translator_translate() shares the glossary read-only without copying
+            // the Trie (breezly.h forbids concurrent mutation during translate).
+            out_opts.glossary = std::shared_ptr<const Glossary>(c_opts->glossary->impl);
+        }
     }
     if (c_opts->placeholder_protection.enabled) {
+        const auto& c_pp = c_opts->placeholder_protection;
+        if (c_pp.custom_literal_count > 0 && !c_pp.custom_literals) {
+            return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                             "Null custom_literals array with non-zero custom_literal_count");
+        }
         PlaceholderProtectionOptions pp;
-        pp.protect_braced_variables = c_opts->placeholder_protection.protect_braced_variables;
-        pp.protect_identifiers = c_opts->placeholder_protection.protect_identifiers;
-        pp.protect_urls = c_opts->placeholder_protection.protect_urls;
-        pp.protect_html_tags = c_opts->placeholder_protection.protect_html_tags;
-        pp.protect_inline_code = c_opts->placeholder_protection.protect_inline_code;
-        opts.placeholder_protection = std::move(pp);
+        pp.protect_braced_variables = c_pp.protect_braced_variables;
+        pp.protect_identifiers = c_pp.protect_identifiers;
+        pp.protect_urls = c_pp.protect_urls;
+        pp.protect_html_tags = c_pp.protect_html_tags;
+        pp.protect_inline_code = c_pp.protect_inline_code;
+        pp.protect_printf_tokens = c_pp.protect_printf_tokens;
+        if (c_pp.custom_literal_count > 0) {
+            pp.custom_literals.reserve(c_pp.custom_literal_count);
+            for (std::size_t i = 0; i < c_pp.custom_literal_count; ++i) {
+                if (!c_pp.custom_literals[i]) {
+                    return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                                     "Null entry in custom_literals");
+                }
+                pp.custom_literals.emplace_back(c_pp.custom_literals[i]);
+            }
+        }
+        out_opts.placeholder_protection = std::move(pp);
     }
-    opts.use_cache = c_opts->use_cache;
-    return opts;
+    out_opts.use_cache = c_opts->use_cache;
+    return BT_OK;
 }
 
 bool fill_c_result(const TranslationResult& src, bt_translation_result_t* dst) noexcept {
     std::memset(dst, 0, sizeof(*dst));
     dst->text = dup_string(src.text);
+    dst->text_len = src.text.size();
     dst->source_language = dup_string(src.languages.source);
     dst->target_language = dup_string(src.languages.target);
     dst->engine_id = dup_string(src.engine_id);
@@ -251,11 +285,11 @@ class CallbackModel final : public ITranslationModel {
                                     state_->engine_id};
         }
         constexpr std::size_t kMaxCallbackOutputBytes = 16 * 1024 * 1024;
-        std::size_t capacity = 64;
-        if (request.text.size() <= (kMaxCallbackOutputBytes - 64) / 2) {
-            capacity = request.text.size() * 2 + 64;
+        std::size_t capacity = 256;
+        if (request.text.size() <= (kMaxCallbackOutputBytes - 64) / 4) {
+            capacity = std::max<std::size_t>(256, request.text.size() * 4 + 64);
         } else {
-            capacity = kMaxCallbackOutputBytes;
+            capacity = kMaxCallbackOutputBytes + 1;
         }
         std::string buffer(capacity, '\0');
         std::size_t written = 0;
@@ -266,8 +300,11 @@ class CallbackModel final : public ITranslationModel {
                               buffer.data(), buffer.size(), &written);
 
         if (status == BT_ERR_INSUFFICIENT_MEMORY && written >= buffer.size()) {
-            if (written >= kMaxCallbackOutputBytes ||
-                written == std::numeric_limits<std::size_t>::max()) {
+            if (stop.stop_requested()) {
+                return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                        state_->engine_id};
+            }
+            if (written > kMaxCallbackOutputBytes) {
                 return TranslationError{TranslationErrorCode::translation_failed,
                                         "C callback engine requested output exceeding safety limit",
                                         state_->engine_id};
@@ -285,7 +322,7 @@ class CallbackModel final : public ITranslationModel {
             return TranslationError{from_c_status(status), "C callback engine returned error",
                                     state_->engine_id};
         }
-        if (written > buffer.size()) {
+        if (written >= buffer.size()) {
             return TranslationError{TranslationErrorCode::internal_error,
                                     "C callback engine reported invalid output length",
                                     state_->engine_id};
@@ -351,28 +388,41 @@ const char* bt_version_string(void) {
 
 bt_translator_config_t bt_translator_config_default(void) {
     const TranslatorConfig cfg{};
-    return bt_translator_config_t{cfg.max_input_bytes, cfg.max_output_bytes};
+    return bt_translator_config_t{
+        sizeof(bt_translator_config_t),
+        cfg.max_input_bytes,
+        cfg.max_output_bytes,
+    };
 }
 
 bt_cache_config_t bt_cache_config_default(void) {
     const TranslationCacheConfig cfg{};
-    return bt_cache_config_t{cfg.max_entries, cfg.max_bytes};
+    return bt_cache_config_t{
+        sizeof(bt_cache_config_t),
+        cfg.max_entries,
+        cfg.max_bytes,
+    };
 }
 
 bt_placeholder_options_t bt_placeholder_options_default(void) {
     const PlaceholderProtectionOptions opts{};
     return bt_placeholder_options_t{
+        sizeof(bt_placeholder_options_t),
         false,
         opts.protect_braced_variables,
         opts.protect_identifiers,
         opts.protect_urls,
         opts.protect_html_tags,
         opts.protect_inline_code,
+        opts.protect_printf_tokens,
+        nullptr,
+        0,
     };
 }
 
 bt_translation_options_t bt_translation_options_default(void) {
     return bt_translation_options_t{
+        sizeof(bt_translation_options_t),
         nullptr,
         bt_placeholder_options_default(),
         true,
@@ -382,6 +432,7 @@ bt_translation_options_t bt_translation_options_default(void) {
 bt_stream_options_t bt_stream_options_default(void) {
     const StreamOptions opts{};
     return bt_stream_options_t{
+        sizeof(bt_stream_options_t),
         opts.max_buffer_bytes,
         bt_translation_options_default(),
         false,
@@ -425,11 +476,13 @@ void bt_language_detection_result_free(bt_language_detection_result_t* result) {
 bt_status_t bt_detect_language(const char* text, size_t text_len,
                                bt_language_detection_result_t* out_result, bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_result) {
+        std::memset(out_result, 0, sizeof(*out_result));
+    }
     if (!out_result || (!text && text_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_detect_language");
     }
-    std::memset(out_result, 0, sizeof(*out_result));
     try {
         const HeuristicLanguageDetector detector;
         const std::string_view view = text ? std::string_view(text, text_len) : std::string_view{};
@@ -492,12 +545,22 @@ void bt_cancel_token_destroy(bt_cancel_token_t* token) {
 bt_status_t bt_engine_create(const bt_engine_vtable_t* vtable, bt_engine_t** out_engine,
                              bt_error_t* out_error) {
     init_error_if_present(out_error);
-    if (!vtable || !out_engine || !vtable->engine_id || vtable->engine_id[0] == '\0' ||
-        !vtable->supports || !vtable->translate) {
+    if (out_engine) {
+        *out_engine = nullptr;
+    }
+    if (!vtable || !out_engine) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Invalid engine vtable or null output pointer");
     }
-    *out_engine = nullptr;
+    if (vtable->struct_size != sizeof(bt_engine_vtable_t)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid bt_engine_vtable_t struct_size");
+    }
+    if (!vtable->engine_id || vtable->engine_id[0] == '\0' || !vtable->supports ||
+        !vtable->translate) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid engine vtable or null output pointer");
+    }
     try {
         auto state = std::make_shared<CallbackEngineState>();
         state->engine_id = vtable->engine_id;
@@ -607,6 +670,10 @@ bt_status_t bt_cache_create(const bt_cache_config_t* config, bt_cache_t** out_ca
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT, "Null cache output pointer");
     }
     *out_cache = nullptr;
+    if (config && config->struct_size != sizeof(bt_cache_config_t)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid bt_cache_config_t struct_size");
+    }
     try {
         TranslationCacheConfig cpp_cfg{};
         if (config) {
@@ -623,8 +690,12 @@ bt_status_t bt_cache_create(const bt_cache_config_t* config, bt_cache_t** out_ca
 }
 
 void bt_cache_clear(bt_cache_t* cache) {
-    if (cache) {
+    if (!cache) {
+        return;
+    }
+    try {
         cache->impl->clear();
+    } catch (...) {
     }
 }
 
@@ -632,8 +703,12 @@ bt_cache_stats_t bt_cache_stats(const bt_cache_t* cache) {
     if (!cache) {
         return bt_cache_stats_t{0, 0, 0, 0, 0};
     }
-    const auto st = cache->impl->stats();
-    return bt_cache_stats_t{st.entries, st.bytes, st.hits, st.misses, st.evictions};
+    try {
+        const auto st = cache->impl->stats();
+        return bt_cache_stats_t{st.entries, st.bytes, st.hits, st.misses, st.evictions};
+    } catch (...) {
+        return bt_cache_stats_t{0, 0, 0, 0, 0};
+    }
 }
 
 void bt_cache_destroy(bt_cache_t* cache) {
@@ -648,6 +723,10 @@ bt_status_t bt_translator_create(bt_engine_t* engine, const bt_translator_config
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT, "Null translator output pointer");
     }
     *out_translator = nullptr;
+    if (config && config->struct_size != sizeof(bt_translator_config_t)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid bt_translator_config_t struct_size");
+    }
     try {
         TranslatorConfig cpp_cfg{};
         if (config) {
@@ -656,8 +735,10 @@ bt_status_t bt_translator_create(bt_engine_t* engine, const bt_translator_config
         }
         std::shared_ptr<ITranslationEngine> engine_ptr = engine ? engine->impl : nullptr;
         std::shared_ptr<TranslationCache> cache_ptr = cache ? cache->impl : nullptr;
-        *out_translator =
-            new bt_translator{Translator(std::move(engine_ptr), cpp_cfg, {}, std::move(cache_ptr))};
+        *out_translator = new bt_translator{
+            Translator(std::move(engine_ptr), cpp_cfg, {}, std::move(cache_ptr)),
+            cpp_cfg,
+        };
         return BT_OK;
     } catch (const std::bad_alloc&) {
         return set_error(out_error, BT_ERR_INSUFFICIENT_MEMORY, "Failed to allocate translator");
@@ -673,18 +754,33 @@ bt_status_t bt_translator_translate(const bt_translator_t* translator, const cha
                                     const bt_cancel_token_t* cancel_token,
                                     bt_translation_result_t* out_result, bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_result) {
+        std::memset(out_result, 0, sizeof(*out_result));
+    }
     if (!translator || !source_lang || !target_lang || !out_result || (!text && text_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_translator_translate");
     }
-    std::memset(out_result, 0, sizeof(*out_result));
+    const std::stop_token stop = get_stop_token(cancel_token);
+    if (stop.stop_requested()) {
+        return set_error(out_error, BT_ERR_CANCELLED, "Translation cancelled");
+    }
+    if (text_len > translator->config.max_input_bytes) {
+        return set_error(out_error, BT_ERR_INPUT_TOO_LARGE, "Input exceeds configured byte limit");
+    }
     try {
+        TranslationOptions cpp_opts;
+        const bt_status_t opt_status =
+            convert_options(options, /*snapshot_glossary=*/false, cpp_opts, out_error);
+        if (opt_status != BT_OK) {
+            return opt_status;
+        }
         TranslationRequest req{
             text ? std::string(text, text_len) : std::string{},
             LanguagePair{source_lang, target_lang},
-            convert_options(options),
+            std::move(cpp_opts),
         };
-        auto res = translator->impl.translate(req, get_stop_token(cancel_token));
+        auto res = translator->impl.translate(req, stop);
         if (!res) {
             return set_error(out_error, res.error());
         }
@@ -708,14 +804,22 @@ bt_status_t bt_session_create(const bt_translator_t* translator, const char* sou
                               const char* target_lang, const bt_translation_options_t* options,
                               bt_session_t** out_session, bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_session) {
+        *out_session = nullptr;
+    }
     if (!translator || !source_lang || !target_lang || !out_session) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_session_create");
     }
-    *out_session = nullptr;
     try {
+        TranslationOptions cpp_opts;
+        const bt_status_t opt_status =
+            convert_options(options, /*snapshot_glossary=*/true, cpp_opts, out_error);
+        if (opt_status != BT_OK) {
+            return opt_status;
+        }
         auto res = translator->impl.create_session(LanguagePair{source_lang, target_lang},
-                                                   convert_options(options));
+                                                   std::move(cpp_opts));
         if (!res) {
             return set_error(out_error, res.error());
         }
@@ -732,11 +836,13 @@ bt_status_t bt_session_translate(const bt_session_t* session, const char* text, 
                                  const bt_cancel_token_t* cancel_token,
                                  bt_translation_result_t* out_result, bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_result) {
+        std::memset(out_result, 0, sizeof(*out_result));
+    }
     if (!session || !out_result || (!text && text_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_session_translate");
     }
-    std::memset(out_result, 0, sizeof(*out_result));
     try {
         const std::string_view view = text ? std::string_view(text, text_len) : std::string_view{};
         auto res = session->impl.translate(view, get_stop_token(cancel_token));
@@ -764,16 +870,27 @@ bt_status_t bt_stream_create(const bt_translator_t* translator, const char* sour
                              const char* target_lang, const bt_stream_options_t* options,
                              bt_stream_t** out_stream, bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_stream) {
+        *out_stream = nullptr;
+    }
     if (!translator || !source_lang || !target_lang || !out_stream) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_stream_create");
     }
-    *out_stream = nullptr;
+    if (options && options->struct_size != sizeof(bt_stream_options_t)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid bt_stream_options_t struct_size");
+    }
     try {
         StreamOptions cpp_opts{};
         if (options) {
             cpp_opts.max_buffer_bytes = options->max_buffer_bytes;
-            cpp_opts.translation_options = convert_options(&options->translation_options);
+            const bt_status_t opt_status = convert_options(
+                &options->translation_options, /*snapshot_glossary=*/true,
+                cpp_opts.translation_options, out_error);
+            if (opt_status != BT_OK) {
+                return opt_status;
+            }
         }
         auto res = translator->impl.create_stream(LanguagePair{source_lang, target_lang},
                                                   std::move(cpp_opts));
@@ -793,16 +910,27 @@ bt_status_t bt_session_create_stream(const bt_session_t* session,
                                      const bt_stream_options_t* options, bt_stream_t** out_stream,
                                      bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_stream) {
+        *out_stream = nullptr;
+    }
     if (!session || !out_stream) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_session_create_stream");
     }
-    *out_stream = nullptr;
+    if (options && options->struct_size != sizeof(bt_stream_options_t)) {
+        return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
+                         "Invalid bt_stream_options_t struct_size");
+    }
     try {
         StreamOptions cpp_opts{};
         if (options) {
             cpp_opts.max_buffer_bytes = options->max_buffer_bytes;
-            cpp_opts.translation_options = convert_options(&options->translation_options);
+            const bt_status_t opt_status = convert_options(
+                &options->translation_options, /*snapshot_glossary=*/true,
+                cpp_opts.translation_options, out_error);
+            if (opt_status != BT_OK) {
+                return opt_status;
+            }
             if (options->override_use_cache) {
                 cpp_opts.use_cache_override = options->translation_options.use_cache;
             }
@@ -825,12 +953,14 @@ bt_status_t bt_stream_push(bt_stream_t* stream, const char* chunk, size_t chunk_
                            const bt_cancel_token_t* cancel_token,
                            bt_translation_result_list_t* out_results, bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_results) {
+        out_results->items = nullptr;
+        out_results->count = 0;
+    }
     if (!stream || !out_results || (!chunk && chunk_len > 0)) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_stream_push");
     }
-    out_results->items = nullptr;
-    out_results->count = 0;
     try {
         const std::string_view view =
             chunk ? std::string_view(chunk, chunk_len) : std::string_view{};
@@ -853,12 +983,14 @@ bt_status_t bt_stream_push(bt_stream_t* stream, const char* chunk, size_t chunk_
 bt_status_t bt_stream_finish(bt_stream_t* stream, const bt_cancel_token_t* cancel_token,
                              bt_translation_result_list_t* out_results, bt_error_t* out_error) {
     init_error_if_present(out_error);
+    if (out_results) {
+        out_results->items = nullptr;
+        out_results->count = 0;
+    }
     if (!stream || !out_results) {
         return set_error(out_error, BT_ERR_INVALID_ARGUMENT,
                          "Null argument passed to bt_stream_finish");
     }
-    out_results->items = nullptr;
-    out_results->count = 0;
     try {
         auto res = stream->impl.finish(get_stop_token(cancel_token));
         if (!res) {

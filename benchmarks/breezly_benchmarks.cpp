@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstring>
 #include <iostream>
+#include <stdexcept>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -92,7 +93,18 @@ RunnerConfig parse_args(int argc, char** argv) {
         } else if (arg.starts_with("--filter=")) {
             cfg.filter = std::string(arg.substr(9));
         } else if (arg.starts_with("--iters=")) {
-            cfg.override_iters = static_cast<std::size_t>(std::stoull(std::string(arg.substr(8))));
+            try {
+                const std::string val(arg.substr(8));
+                std::size_t pos = 0;
+                const unsigned long long parsed = std::stoull(val, &pos);
+                if (pos != val.size() || parsed == 0) {
+                    throw std::invalid_argument("invalid --iters value");
+                }
+                cfg.override_iters = static_cast<std::size_t>(parsed);
+            } catch (const std::exception&) {
+                std::cerr << "Invalid --iters argument: " << arg << '\n';
+                std::exit(2);
+            }
         } else if (arg == "--help" || arg == "-h") {
             std::cout << "Usage: breezly_benchmarks [--filter=<substr>] [--iters=<N>] [--json]\n";
             std::exit(0);
@@ -301,6 +313,7 @@ int main(int argc, char** argv) {
 
     // C ABI overhead comparison
     bt_engine_vtable_t vtable{};
+    vtable.struct_size = sizeof(vtable);
     vtable.engine_id = "c-bench-noop";
     vtable.model_version = "1.0";
     vtable.supports = c_noop_supports;
@@ -312,7 +325,13 @@ int main(int argc, char** argv) {
     (void)bt_translator_create(c_engine, nullptr, nullptr, &c_translator, &c_err);
     bt_engine_destroy(c_engine);
 
+    bt_glossary_t* c_glossary = nullptr;
+    (void)bt_glossary_create("en", "pl", &c_glossary, &c_err);
+    (void)bt_glossary_add_rule_ex(c_glossary, "Mana", "ManaPL", false, true, &c_err);
+    (void)bt_glossary_add_rule_ex(c_glossary, "HP", "PŻ", false, true, &c_err);
+
     bt_translation_options_t c_opts = bt_translation_options_default();
+    c_opts.glossary = c_glossary;
     c_opts.placeholder_protection.enabled = true;
     c_opts.use_cache = false;
 
@@ -326,6 +345,7 @@ int main(int argc, char** argv) {
         bt_translation_result_free(&c_res);
     });
 
+    bt_glossary_destroy(c_glossary);
     bt_translator_destroy(c_translator);
 
     if (cfg.json_output) {

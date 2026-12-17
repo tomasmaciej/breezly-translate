@@ -75,6 +75,7 @@ static void mock_destroy(void* user_data) {
 static bt_engine_t* make_mock_engine(mock_ctx_t* ctx) {
     bt_engine_vtable_t vtable;
     memset(&vtable, 0, sizeof(vtable));
+    vtable.struct_size = sizeof(vtable);
     vtable.engine_id = "c-mock";
     vtable.model_version = "2";
     vtable.supports = mock_supports;
@@ -107,7 +108,7 @@ static void test_basic_and_version(void) {
     bt_translation_result_t res = {0};
     CHECK(bt_translator_translate(translator, "Hello", 5, "EN", "PL", NULL, NULL, &res, &err) ==
           BT_OK);
-    CHECK(strcmp(res.text, "PL:Hello") == 0);
+    CHECK(res.text_len == 8 && strcmp(res.text, "PL:Hello") == 0);
     CHECK(strcmp(res.source_language, "en") == 0);
     CHECK(strcmp(res.target_language, "pl") == 0);
     CHECK(strcmp(res.engine_id, "c-mock") == 0);
@@ -314,6 +315,7 @@ static void test_uninit_error_and_overflow(void) {
     /* Adversarial callback requesting SIZE_MAX output must fail cleanly without overflow/OOM. */
     bt_engine_vtable_t vtable;
     memset(&vtable, 0, sizeof(vtable));
+    vtable.struct_size = sizeof(vtable);
     vtable.engine_id = "overflow-mock";
     vtable.model_version = "1";
     vtable.supports = mock_supports;
@@ -475,6 +477,134 @@ static void test_session_stream_cache_override(void) {
     bt_cache_destroy(cache);
 }
 
+static bt_status_t bad_len_translate(void* user_data, const char* text, size_t text_len,
+                                     const char* src, const char* dst, char* out_buf,
+                                     size_t out_cap, size_t* out_written) {
+    (void)user_data;
+    (void)text;
+    (void)text_len;
+    (void)src;
+    (void)dst;
+    (void)out_buf;
+    /* Deliberately report written == out_cap (no room for trailing NUL) -> must be rejected. */
+    *out_written = out_cap;
+    return BT_OK;
+}
+
+static void test_audit_abi_hardening(void) {
+    mock_ctx_t ctx = {0};
+    bt_engine_t* engine = make_mock_engine(&ctx);
+    bt_error_t err = BT_ERROR_INIT;
+
+    /* H4: struct_size validation rejects zeroed/mismatched structs */
+    {
+        bt_engine_vtable_t bad_vt;
+        memset(&bad_vt, 0, sizeof(bad_vt));
+        bad_vt.engine_id = "bad";
+        bad_vt.supports = mock_supports;
+        bad_vt.translate = mock_translate;
+        bt_engine_t* out_eng = (bt_engine_t*)(uintptr_t)0x1;
+        CHECK(bt_engine_create(&bad_vt, &out_eng, &err) == BT_ERR_INVALID_ARGUMENT);
+        CHECK(out_eng == NULL); /* Low #4: out param zeroed on error */
+        bt_error_clear(&err);
+
+        bt_translator_config_t bad_tcfg = {0};
+        bt_translator_t* out_tr = (bt_translator_t*)(uintptr_t)0x1;
+        CHECK(bt_translator_create(engine, &bad_tcfg, NULL, &out_tr, &err) ==
+              BT_ERR_INVALID_ARGUMENT);
+        CHECK(out_tr == NULL);
+        bt_error_clear(&err);
+
+        bt_cache_config_t bad_ccfg = {0};
+        bt_cache_t* out_cache = (bt_cache_t*)(uintptr_t)0x1;
+        CHECK(bt_cache_create(&bad_ccfg, &out_cache, &err) == BT_ERR_INVALID_ARGUMENT);
+        CHECK(out_cache == NULL);
+        bt_error_clear(&err);
+    }
+
+    bt_translator_config_t tcfg = bt_translator_config_default();
+    tcfg.max_input_bytes = 256;
+    bt_translator_t* translator = NULL;
+    CHECK(bt_translator_create(engine, &tcfg, NULL, &translator, &err) == BT_OK);
+    bt_engine_destroy(engine);
+
+    /* H2: oversized text_len rejected BEFORE allocation */
+    {
+        bt_translation_result_t res;
+        memset(&res, 0xA5, sizeof(res));
+        CHECK(bt_translator_translate(translator, "short", 1024 * 1024, "en", "pl", NULL, NULL,
+                                      &res, &err) == BT_ERR_INPUT_TOO_LARGE);
+        CHECK(res.text == NULL && res.text_len == 0);
+        bt_error_clear(&err);
+    }
+
+    /* AUD-05: embedded NUL byte in valid UTF-8 preserved via text_len + trailing NUL */
+    {
+        const char bin_utf8[7] = {'a', 'b', 'c', '\0', 'd', 'e', 'f'};
+        bt_translation_result_t res = {0};
+        CHECK(bt_translator_translate(translator, bin_utf8, sizeof(bin_utf8), "en", "pl", NULL,
+                                      NULL, &res, &err) == BT_OK);
+        CHECK(res.text_len == 7);
+        CHECK(memcmp(res.text, bin_utf8, 7) == 0);
+        CHECK(res.text[7] == '\0');
+        bt_translation_result_free(&res);
+    }
+
+    /* AUD-03: printf tokens (%s, %1$d) and custom_literals in C ABI */
+    {
+        const char* lits[2] = {"[[HERO]]", "XP+"};
+        bt_translation_options_t opts = bt_translation_options_default();
+        opts.placeholder_protection.enabled = true;
+        opts.placeholder_protection.protect_printf_tokens = true;
+        opts.placeholder_protection.custom_literals = lits;
+        opts.placeholder_protection.custom_literal_count = 2;
+
+        const char* in = "[[HERO]] gained %1$d XP+ for %s!";
+        bt_translation_result_t res = {0};
+        CHECK(bt_translator_translate(translator, in, strlen(in), "en", "pl", &opts, NULL, &res,
+                                      &err) == BT_OK);
+        CHECK(res.text_len == strlen(in) && strcmp(res.text, in) == 0);
+        bt_translation_result_free(&res);
+
+        /* Null custom_literals with non-zero count must fail */
+        opts.placeholder_protection.custom_literals = NULL;
+        opts.placeholder_protection.custom_literal_count = 1;
+        CHECK(bt_translator_translate(translator, in, strlen(in), "en", "pl", &opts, NULL, &res,
+                                      &err) == BT_ERR_INVALID_ARGUMENT);
+        bt_error_clear(&err);
+
+        /* Bad options struct_size must fail */
+        bt_translation_options_t bad_opts = {0};
+        CHECK(bt_translator_translate(translator, "Hi", 2, "en", "pl", &bad_opts, NULL, &res,
+                                      &err) == BT_ERR_INVALID_ARGUMENT);
+        bt_error_clear(&err);
+    }
+
+    /* AUD-16: callback reporting written == out_cap (no room for NUL) rejected */
+    {
+        bt_engine_vtable_t bad_len_vt;
+        memset(&bad_len_vt, 0, sizeof(bad_len_vt));
+        bad_len_vt.struct_size = sizeof(bad_len_vt);
+        bad_len_vt.engine_id = "bad-len";
+        bad_len_vt.model_version = "1";
+        bad_len_vt.supports = mock_supports;
+        bad_len_vt.translate = bad_len_translate;
+        bt_engine_t* bad_eng = NULL;
+        CHECK(bt_engine_create(&bad_len_vt, &bad_eng, &err) == BT_OK);
+        bt_translator_t* bad_tr = NULL;
+        CHECK(bt_translator_create(bad_eng, NULL, NULL, &bad_tr, &err) == BT_OK);
+        bt_engine_destroy(bad_eng);
+
+        bt_translation_result_t res = {0};
+        CHECK(bt_translator_translate(bad_tr, "Hi", 2, "en", "pl", NULL, NULL, &res, &err) ==
+              BT_ERR_INTERNAL_ERROR);
+        bt_error_clear(&err);
+        bt_translator_destroy(bad_tr);
+    }
+
+    bt_translator_destroy(translator);
+}
+
 int main(int argc, char** argv) {
     if (argc != 2) {
         return 2;
@@ -509,6 +639,10 @@ int main(int argc, char** argv) {
     }
     if (strcmp(argv[1], "session_stream_cache_override") == 0) {
         test_session_stream_cache_override();
+        return 0;
+    }
+    if (strcmp(argv[1], "audit_abi_hardening") == 0) {
+        test_audit_abi_hardening();
         return 0;
     }
     return 2;

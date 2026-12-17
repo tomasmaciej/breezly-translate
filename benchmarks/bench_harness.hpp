@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <iomanip>
 #include <iostream>
@@ -125,11 +126,52 @@ inline void print_table(const std::vector<BenchmarkResult>& results) {
     }
 }
 
+inline std::string escape_json_string(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (unsigned char c : input) {
+        switch (c) {
+            case '"':
+                out.append("\\\"");
+                break;
+            case '\\':
+                out.append("\\\\");
+                break;
+            case '\b':
+                out.append("\\b");
+                break;
+            case '\f':
+                out.append("\\f");
+                break;
+            case '\n':
+                out.append("\\n");
+                break;
+            case '\r':
+                out.append("\\r");
+                break;
+            case '\t':
+                out.append("\\t");
+                break;
+            default:
+                if (c < 0x20) {
+                    char buf[7];
+                    std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned int>(c));
+                    out.append(buf);
+                } else {
+                    out.push_back(static_cast<char>(c));
+                }
+                break;
+        }
+    }
+    return out;
+}
+
 inline void print_json(const std::vector<BenchmarkResult>& results) {
     std::cout << std::fixed << std::setprecision(3) << "[\n";
     for (std::size_t i = 0; i < results.size(); ++i) {
         const auto& r = results[i];
-        std::cout << "  {\"name\": \"" << r.name << "\", \"iterations\": " << r.iterations
+        std::cout << "  {\"name\": \"" << escape_json_string(r.name)
+                  << "\", \"iterations\": " << r.iterations
                   << ", \"bytes_per_iter\": " << r.bytes_per_iter << ", \"mean_us\": " << r.mean_us
                   << ", \"p50_us\": " << r.p50_us << ", \"p95_us\": " << r.p95_us
                   << ", \"p99_us\": " << r.p99_us << ", \"ops_per_sec\": " << r.ops_per_sec
