@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="100 240 800 520" width="800" height="520" fill="none">
+  <defs>
+
+    <linearGradient id="logo-gradient" gradientUnits="userSpaceOnUse" x1="500" y1="290" x2="500" y2="710">
+      <stop offset="0%" stop-color="#9cf2ff" />
+      <stop offset="48%" stop-color="#79cef8" />
+      <stop offset="100%" stop-color="#7693f2" />
+    </linearGradient>
+
+
+    <filter id="neon-glow" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur in="SourceGraphic" stdDeviation="14" result="blur1" />
+      <feGaussianBlur in="SourceGraphic" stdDeviation="4" result="blur2" />
+      <feMerge>
+        <feMergeNode in="blur1" />
+        <feMergeNode in="blur2" />
+        <feMergeNode in="SourceGraphic" />
+      </feMerge>
+    </filter>
+  </defs>
+
+  <g filter="url(#neon-glow)">
+
+    <path fill="url(#logo-gradient)" d="
+      M 278 293
+      C 220 293, 198 320, 198 372
+      L 198 430
+      C 198 462, 185 482, 154 487
+      L 154 513
+      C 185 518, 198 538, 198 570
+      L 198 628
+      C 198 680, 220 707, 278 707
+      L 278 678
+      C 238 678, 227 658, 227 624
+      L 227 568
+      C 227 532, 212 508, 186 500
+      C 212 492, 227 468, 227 432
+      L 227 376
+      C 227 342, 238 322, 278 322
+      Z" />
+
+
+    <path fill="url(#logo-gradient)" transform="translate(1000, 0) scale(-1, 1)" d="
+      M 278 293
+      C 220 293, 198 320, 198 372
+      L 198 430
+      C 198 462, 185 482, 154 487
+      L 154 513
+      C 185 518, 198 538, 198 570
+      L 198 628
+      C 198 680, 220 707, 278 707
+      L 278 678
+      C 238 678, 227 658, 227 624
+      L 227 568
+      C 227 532, 212 508, 186 500
+      C 212 492, 227 468, 227 432
+      L 227 376
+      C 227 342, 238 322, 278 322
+      Z" />
+
+
+    <g stroke="url(#logo-gradient)" stroke-width="27" stroke-linecap="round" stroke-linejoin="round">
+
+      <path d="M 327 435 L 488 435 A 51 51 0 1 0 437 384" />
+
+      <path d="M 584 441 A 64 64 0 1 1 648 505" />
+
+      <path d="M 276 506 L 355 506" />
+
+      <path d="M 327 575 L 550 575 A 52 52 0 1 1 498 627" />
+    </g>
+
+
+    <g stroke="url(#logo-gradient)" stroke-linecap="round" stroke-linejoin="round">
+
+      <path stroke-width="8.5" d="M 396 532 L 417.5 480 L 439 532 M 404 516 L 431 516" />
+
+
+      <path stroke-width="7.5" d="
+        M 470 490 L 520 490
+        M 508 477 L 521 490 L 508 503
+        M 520 522 L 470 522
+        M 482 509 L 469 522 L 482 535" />
+
+
+      <path stroke-width="7.5" d="
+        M 580 475 L 580 486
+        M 551 487 L 609 487
+        M 596 487 Q 588 521 553 534
+        M 564 487 Q 572 521 607 534" />
+    </g>
+  </g>
+</svg>

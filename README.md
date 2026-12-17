@@ -1,3 +1,23 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.webp">
+    <img alt="breezly-translate — Engine-agnostic C++20 / C11 translation pipeline" src="docs/assets/banner-dark.webp" width="100%">
+  </picture>
+
+<p align="center">
+  <a href="https://github.com/tomasmaciej/breezly-translate/actions/workflows/ci.yml">
+    <img src="https://github.com/tomasmaciej/breezly-translate/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI">
+  </a>
+  <a href="https://github.com/tomasmaciej/breezly-translate/releases">
+    <img src="https://img.shields.io/github/v/release/tomasmaciej/breezly-translate?include_prereleases&sort=semver&label=release&color=0d9488" alt="Release">
+  </a>
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/license-Apache--2.0-2563eb" alt="License: Apache-2.0">
+  </a>
+</p>
+</p>
+
 # breezly-translate
 
 Engine-agnostic C++20 / C11 translation pipeline built for games, desktop apps, and mobile clients
