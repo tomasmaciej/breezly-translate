@@ -37,8 +37,8 @@ class TranslationStream {
    public:
     TranslationStream(const TranslationStream&) = delete;
     TranslationStream& operator=(const TranslationStream&) = delete;
-    TranslationStream(TranslationStream&&) noexcept = default;
-    TranslationStream& operator=(TranslationStream&&) noexcept = default;
+    TranslationStream(TranslationStream&& other) noexcept;
+    TranslationStream& operator=(TranslationStream&& other) noexcept;
     ~TranslationStream() = default;
 
     [[nodiscard]] StreamState state() const noexcept {

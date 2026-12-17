@@ -315,7 +315,7 @@ if(BUILD_TESTING)
             incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter
             large_unpunctuated_chunk_linear buggy_or_throwing_segmenter
             quotes_ellipsis_and_cjk_closing multibyte_forced_split_no_spaces
-            mixed_terminator_not_ellipsis)
+            mixed_terminator_not_ellipsis unicode_ellipsis_and_cjk_chunk_invariance)
         add_test(NAME breezly_stream_${test_name} COMMAND breezly_streaming_tests ${test_name})
         set_tests_properties(breezly_stream_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -328,7 +328,9 @@ if(BUILD_TESTING)
             glossary_case_whole_word_and_collision placeholder_edge_cases
             glossary_multibyte_utf8_and_overlapping_prefix
             placeholder_boolean_html_and_overlapping_prefix
-            glossary_trie_priority_updates_and_copy)
+            glossary_trie_priority_updates_and_copy
+            placeholder_printf_positional_double_brace_and_scaling
+            glossary_skip_boundary_and_multibyte_longest_match)
         add_test(NAME breezly_text_${test_name} COMMAND breezly_text_tests ${test_name})
         set_tests_properties(breezly_text_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -340,7 +342,8 @@ if(BUILD_TESTING)
             pipeline_combined_no_token_collision stream_with_options
             session_lifecycle_and_reload session_concurrency
             session_cache_inheritance_and_limits cross_stage_placeholder_glossary_collision
-            whole_word_glossary_adjacent_to_placeholders)
+            whole_word_glossary_adjacent_to_placeholders
+            audit_regressions_pipeline_aliases_and_moved_from)
         add_test(NAME breezly_pipeline_${test_name} COMMAND breezly_pipeline_tests ${test_name})
         set_tests_properties(breezly_pipeline_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -361,7 +364,7 @@ if(BUILD_TESTING)
     foreach(test_name IN ITEMS detect_scripts detect_latin_languages
             detect_validation_and_undetermined detect_allowed_languages_filter
             auto_detect_pipeline_and_custom_detector detect_allowed_regional_and_unknown
-            detect_mixed_han_and_kana detect_german_uppercase_sharp_s)
+            detect_mixed_han_and_kana detect_german_uppercase_sharp_s detect_limits_exceptions_and_regional_order)
         add_test(NAME breezly_detect_${test_name} COMMAND breezly_lang_detect_tests ${test_name})
         set_tests_properties(breezly_detect_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()

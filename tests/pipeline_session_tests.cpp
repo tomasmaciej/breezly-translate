@@ -344,6 +344,84 @@ void whole_word_glossary_adjacent_to_placeholders() {
     CHECK(r_pref && r_pref.value() == "__T_1__PŻ");
 }
 
+void audit_regressions_pipeline_aliases_and_moved_from() {
+    auto engine = std::make_shared<MockEngine>();
+
+    {
+        Translator tr(engine);
+        auto gl = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
+        CHECK(gl->add_rule("Player_", "Gracz", true, false));
+        TranslationOptions opts;
+        opts.glossary = gl;
+        opts.placeholder_protection = PlaceholderProtectionOptions{};
+        auto r = tr.translate({"Player{hero}", {"en", "pl"}, opts});
+        CHECK(r && r.value().text == "Player{hero}");
+    }
+
+    {
+        auto reg = std::make_shared<LanguageRegistry>();
+        CHECK(reg->register_alias("pol", "pl"));
+        CHECK(reg->register_pair({"en", "pol"}));
+        CHECK(reg->register_pair({"pol", "en"}));
+
+        class AliasDetector final : public ILanguageDetector {
+           public:
+            Result<LanguageDetectionResult> detect(std::string_view,
+                                                   const LanguageDetectionOptions&) const override {
+                return LanguageDetectionResult{"pol", 0.99f, true, {{"pol", 0.99f}}};
+            }
+        };
+
+        Translator tr(engine, {}, {}, {}, reg, std::make_shared<AliasDetector>());
+        auto gl = std::make_shared<Glossary>(LanguagePair{"en", "pol"});
+        CHECK(gl->add_rule("HP", "PŻ"));
+        TranslationOptions opts;
+        opts.glossary = gl;
+        auto r1 = tr.translate({"50 HP", {"en", "pl"}, opts});
+        CHECK(r1 && r1.value().text == "50 PŻ");
+
+        auto sess = tr.create_session({"en", "pl"}, opts);
+        CHECK(sess);
+        auto sr = sess.value().translate("10 HP");
+        CHECK(sr && sr.value().text == "10 PŻ");
+
+        auto r_auto = tr.translate({"Cześć", {"auto", "en"}});
+        CHECK(r_auto && r_auto.value().languages == (LanguagePair{"pl", "en"}));
+    }
+
+    {
+        Translator tr(engine);
+        TranslationOptions bad_opts;
+        PlaceholderProtectionOptions pp;
+        pp.custom_literals = {""};
+        bad_opts.placeholder_protection = pp;
+        expect_error(tr.translate({"Hello world, this is English text.", {"auto", "en"}, bad_opts}),
+                     TranslationErrorCode::invalid_argument);
+    }
+
+    {
+        Translator tr1(engine);
+        Translator tr2 = std::move(tr1);
+        expect_error(tr1.translate({"Hi", {"en", "pl"}}), TranslationErrorCode::invalid_argument);
+        expect_error(tr1.create_session({"en", "pl"}), TranslationErrorCode::invalid_argument);
+        expect_error(tr1.create_stream({"en", "pl"}), TranslationErrorCode::invalid_argument);
+
+        auto s1 = tr2.create_session({"en", "pl"}).value();
+        auto s2 = std::move(s1);
+        expect_error(s1.translate("Hi"), TranslationErrorCode::invalid_argument);
+        expect_error(s1.create_stream(), TranslationErrorCode::invalid_argument);
+        CHECK(s2.translate("Hi"));
+
+        auto st1 = tr2.create_stream({"en", "pl"}).value();
+        auto st2 = std::move(st1);
+        CHECK(st1.state() == StreamState::failed);
+        expect_error(st1.push("Hi. "), TranslationErrorCode::invalid_stream_state);
+        expect_error(st1.finish(), TranslationErrorCode::invalid_stream_state);
+        CHECK(st2.push("Hi. "));
+        CHECK(st2.finish());
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -358,6 +436,8 @@ int main(int argc, char** argv) {
         {"cross_stage_placeholder_glossary_collision", cross_stage_placeholder_glossary_collision},
         {"whole_word_glossary_adjacent_to_placeholders",
          whole_word_glossary_adjacent_to_placeholders},
+        {"audit_regressions_pipeline_aliases_and_moved_from",
+         audit_regressions_pipeline_aliases_and_moved_from},
     };
     if (argc != 2) {
         return 2;

@@ -1,6 +1,7 @@
 #include "breezly/text/sentence_segmenter.hpp"
 
 #include <array>
+#include <cstdint>
 #include <string>
 
 namespace breezly {
@@ -18,7 +19,69 @@ char to_ascii_lower(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 'a' - 'A') : c;
 }
 
-// Consumes ASCII and common UTF-8 closing quotes/brackets at text[pos..], returning new offset.
+std::uint32_t decode_utf8_at(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size()) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(text[pos]);
+    if (b0 < 0x80) {
+        return b0;
+    }
+    if ((b0 & 0xE0) == 0xC0 && pos + 2 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        return ((b0 & 0x1FU) << 6) | (b1 & 0x3FU);
+    }
+    if ((b0 & 0xF0) == 0xE0 && pos + 3 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+        return ((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU);
+    }
+    if ((b0 & 0xF8) == 0xF0 && pos + 4 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+        const auto b3 = static_cast<unsigned char>(text[pos + 3]);
+        return ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
+    }
+    return 0xFFFD;
+}
+
+bool is_unicode_lowercase_letter(std::uint32_t cp) noexcept {
+    if (cp >= 'a' && cp <= 'z') {
+        return true;
+    }
+    if ((cp >= 0x00DF && cp <= 0x00F6) || (cp >= 0x00F8 && cp <= 0x00FF)) {
+        return true;
+    }
+    if (cp >= 0x0101 && cp <= 0x017F) {
+        if (cp <= 0x0137) {
+            return (cp % 2 == 1);
+        }
+        if (cp == 0x0138) {
+            return true;
+        }
+        if (cp >= 0x013A && cp <= 0x0148) {
+            return (cp % 2 == 0);
+        }
+        if (cp == 0x0149) {
+            return true;
+        }
+        if (cp >= 0x014B && cp <= 0x0177) {
+            return (cp % 2 == 1);
+        }
+        if (cp >= 0x017A && cp <= 0x017E) {
+            return (cp % 2 == 0);
+        }
+        return cp == 0x017F;
+    }
+    if (cp >= 0x03AC && cp <= 0x03CE) {
+        return true;
+    }
+    if ((cp >= 0x0430 && cp <= 0x045F) || cp == 0x0491) {
+        return true;
+    }
+    return false;
+}
+
 std::size_t consume_closing_punctuation(std::string_view text, std::size_t pos) noexcept {
     while (pos < text.size()) {
         const char c = text[pos];
@@ -28,7 +91,6 @@ std::size_t consume_closing_punctuation(std::string_view text, std::size_t pos) 
         }
         if (pos + 3 <= text.size()) {
             const std::string_view seq = text.substr(pos, 3);
-            // U+201D '”', U+2019 '’', U+300D '」', U+300F '』', U+FF09 '）', U+3011 '】'
             if (seq == "\xE2\x80\x9D" || seq == "\xE2\x80\x99" || seq == "\xE3\x80\x8D" ||
                 seq == "\xE3\x80\x8F" || seq == "\xEF\xBC\x89" || seq == "\xE3\x80\x91") {
                 pos += 3;
@@ -45,7 +107,6 @@ bool is_cjk_terminator(std::string_view text, std::size_t pos) noexcept {
         return false;
     }
     const std::string_view seq = text.substr(pos, 3);
-    // U+3002 '。', U+FF01 '！', U+FF1F '？'
     return seq == "\xE3\x80\x82" || seq == "\xEF\xBC\x81" || seq == "\xEF\xBC\x9F";
 }
 
@@ -83,7 +144,6 @@ std::vector<std::size_t> DefaultSentenceSegmenter::find_boundaries(std::string_v
     std::vector<std::size_t> boundaries;
     std::size_t i = 0;
     while (i < text.size()) {
-        // Paragraph break: \n\n or \r\n\r\n
         if (text[i] == '\n') {
             std::size_t next = i + 1;
             if (next < text.size() && text[next] == '\r') {
@@ -100,15 +160,16 @@ std::vector<std::size_t> DefaultSentenceSegmenter::find_boundaries(std::string_v
             }
         }
 
-        // CJK sentence-ending punctuation (3-byte UTF-8)
         if (is_cjk_terminator(text, i)) {
             const std::size_t end = consume_closing_punctuation(text, i + 3);
+            if (end == text.size()) {
+                break;
+            }
             boundaries.push_back(end);
             i = end;
             continue;
         }
 
-        // ASCII sentence-ending punctuation: '.', '!', '?'
         const char ch = text[i];
         if (ch == '.' || ch == '!' || ch == '?') {
             std::size_t terminator_end = i + 1;
@@ -117,8 +178,6 @@ std::vector<std::size_t> DefaultSentenceSegmenter::find_boundaries(std::string_v
                     text[terminator_end] == '?')) {
                 ++terminator_end;
             }
-            // Compute single_dot and is_ellipsis BEFORE consuming closing quotes/brackets so
-            // `He said "Hi." next` is not misclassified as an ellipsis and `(etc.)` stays intact.
             const std::size_t terminator_len = terminator_end - i;
             const std::size_t end = consume_closing_punctuation(text, terminator_end);
 
@@ -140,12 +199,10 @@ std::vector<std::size_t> DefaultSentenceSegmenter::find_boundaries(std::string_v
                     while (next_non_space < text.size() && is_ascii_space(text[next_non_space])) {
                         ++next_non_space;
                     }
-                    // Wait until a non-space character arrives so streaming invariance holds
-                    // across `"Wait... "` + `"really?"`.
                     if (next_non_space == text.size()) {
                         break;
                     }
-                    if (text[next_non_space] >= 'a' && text[next_non_space] <= 'z') {
+                    if (is_unicode_lowercase_letter(decode_utf8_at(text, next_non_space))) {
                         i = end;
                         continue;
                     }

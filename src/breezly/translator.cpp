@@ -1,5 +1,6 @@
 #include "breezly/translator.hpp"
 
+#include <new>
 #include <utility>
 
 #include "breezly/core/translation_pipeline.hpp"
@@ -45,22 +46,45 @@ Result<LanguageDetectionResult> Translator::detect_language(
         return TranslationError{
             TranslationErrorCode::unsupported_language, "Language detection is not configured", {}};
     }
-    return detector_->detect(text, options);
+    if (text.size() > config_.max_input_bytes) {
+        return TranslationError{
+            TranslationErrorCode::input_too_large, "Input exceeds configured byte limit", {}};
+    }
+    try {
+        return detector_->detect(text, options);
+    } catch (const std::bad_alloc&) {
+        return TranslationError{
+            TranslationErrorCode::insufficient_memory, "Language detection allocation failed", {}};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::internal_error,
+                                "Unexpected exception during language detection",
+                                {}};
+    }
 }
 
 Result<TranslationResult> Translator::translate(const TranslationRequest& request,
                                                 std::stop_token stop) const {
-    return detail::run_pipeline(engine_, *provider_, config_, request, stop, cache_.get(),
-                                registry_.get(), detector_.get());
+    if (!provider_) {
+        return TranslationError{
+            TranslationErrorCode::invalid_argument, "Translator is in a moved-from state", {}};
+    }
+    return detail::run_pipeline(engine_, *provider_, config_, request.text, request.languages,
+                                request.options, stop, cache_.get(), registry_.get(),
+                                detector_.get());
 }
 
 Result<TranslationSession> Translator::create_session(const LanguagePair& languages,
                                                       TranslationOptions options) const {
+    if (!provider_) {
+        return TranslationError{
+            TranslationErrorCode::invalid_argument, "Translator is in a moved-from state", {}};
+    }
     auto normalized = resolve_requested_pair(languages);
     if (!normalized) {
         return std::move(normalized).error();
     }
-    auto options_valid = detail::validate_translation_options(normalized.value(), options);
+    auto options_valid =
+        detail::validate_translation_options(normalized.value(), options, registry_.get());
     if (!options_valid) {
         return std::move(options_valid).error();
     }
@@ -70,6 +94,10 @@ Result<TranslationSession> Translator::create_session(const LanguagePair& langua
 
 Result<TranslationStream> Translator::create_stream(const LanguagePair& languages,
                                                     StreamOptions options) const {
+    if (!provider_) {
+        return TranslationError{
+            TranslationErrorCode::invalid_argument, "Translator is in a moved-from state", {}};
+    }
     if (options.max_buffer_bytes == 0) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "Stream max_buffer_bytes must be greater than zero",
@@ -79,8 +107,8 @@ Result<TranslationStream> Translator::create_stream(const LanguagePair& language
     if (!normalized) {
         return std::move(normalized).error();
     }
-    auto options_valid =
-        detail::validate_translation_options(normalized.value(), options.translation_options);
+    auto options_valid = detail::validate_translation_options(
+        normalized.value(), options.translation_options, registry_.get());
     if (!options_valid) {
         return std::move(options_valid).error();
     }

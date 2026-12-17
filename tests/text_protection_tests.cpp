@@ -270,6 +270,79 @@ void glossary_trie_priority_updates_and_copy() {
     CHECK(r_orig && r_orig.value() == "Zmieniony199");
 }
 
+void placeholder_printf_positional_double_brace_and_scaling() {
+    PlaceholderProtector protector;
+
+    const std::string fmt_in =
+        "Hello %s, score %1$d (%02x, %.2f), rank {0}/{1:d}, items {{count}} ({{0}})!";
+    auto prot = protector.protect(fmt_in);
+    CHECK(prot && prot.value().spans.size() == 8);
+    CHECK(prot.value().spans[0].original == "%s" &&
+          prot.value().spans[0].kind == PlaceholderKind::printf_spec);
+    CHECK(prot.value().spans[1].original == "%1$d");
+    CHECK(prot.value().spans[2].original == "%02x");
+    CHECK(prot.value().spans[3].original == "%.2f");
+    CHECK(prot.value().spans[4].original == "{0}" &&
+          prot.value().spans[4].kind == PlaceholderKind::braced_variable);
+    CHECK(prot.value().spans[5].original == "{1:d}");
+    CHECK(prot.value().spans[6].original == "{{count}}");
+    CHECK(prot.value().spans[7].original == "{{0}}");
+    auto restored = protector.restore(prot.value().text, prot.value().spans);
+    CHECK(restored && restored.value() == fmt_in);
+
+    const std::string prose =
+        "50% discount, 50%off, 100%, %score, %%s, {}, {{bad}, {bad}}, foohttps://bar, żNPC_001";
+    auto prose_prot = protector.protect(prose);
+    CHECK(prose_prot && prose_prot.value().spans.empty());
+
+    auto url_prot = protector.protect("Visit HTTPS://Example.COM/wiki.");
+    CHECK(url_prot && url_prot.value().spans.size() == 1);
+    CHECK(url_prot.value().spans[0].original == "HTTPS://Example.COM/wiki");
+
+    std::string many = "__BREEZLY_PH_0__ __BREEZLY_PH_1__ ";
+    many.reserve(40000);
+    for (int i = 0; i < 4000; ++i) {
+        many += "{x} ";
+    }
+    auto many_prot = protector.protect(many);
+    CHECK(many_prot && many_prot.value().spans.size() == 4000);
+    CHECK(many_prot.value().spans[0].token == "__BREEZLY_PH_2__");
+    auto many_rest = protector.restore(many_prot.value().text, many_prot.value().spans);
+    CHECK(many_rest && many_rest.value() == many);
+}
+
+void glossary_skip_boundary_and_multibyte_longest_match() {
+    Glossary g1({"en", "pl"});
+    CHECK(g1.add_rule("Player_", "Gracz", true, false));
+    const std::vector<std::string> skips = {"__BREEZLY_PH_0__"};
+    auto m1 = g1.apply_before_translation("Player__BREEZLY_PH_0__", skips);
+    CHECK(m1 && m1.value().replacements.empty());
+    CHECK(m1.value().text == "Player__BREEZLY_PH_0__");
+
+    Glossary g_sz({"de", "en"});
+    CHECK(g_sz.add_rule("ẞẞ", "SHORT", true, false));
+    CHECK(g_sz.add_rule("ßßa", "LONG", false, false));
+    auto m_sz = g_sz.apply_before_translation("ẞẞa");
+    CHECK(m_sz);
+    auto r_sz = g_sz.restore_after_translation(m_sz.value().text, m_sz.value().replacements);
+    CHECK(r_sz && r_sz.value() == "LONG");
+
+    Glossary g_tr({"tr", "en"});
+    CHECK(g_tr.add_rule("İ", "SHORT", true, false));
+    CHECK(g_tr.add_rule("ia", "LONG", false, false));
+    auto m_tr = g_tr.apply_before_translation("İa");
+    CHECK(m_tr);
+    auto r_tr = g_tr.restore_after_translation(m_tr.value().text, m_tr.value().replacements);
+    CHECK(r_tr && r_tr.value() == "LONG");
+
+    Glossary g_col({"en", "pl"});
+    CHECK(g_col.add_rule("HP", "PŻ", true, true));
+    auto m_col = g_col.apply_before_translation("__BREEZLY_GLOSSARY_0__ HP");
+    CHECK(m_col && m_col.value().text == "__BREEZLY_GLOSSARY_0__ __BREEZLY_GLOSSARY_1__");
+    auto r_col = g_col.restore_after_translation(m_col.value().text, m_col.value().replacements);
+    CHECK(r_col && r_col.value() == "__BREEZLY_GLOSSARY_0__ PŻ");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -285,6 +358,10 @@ int main(int argc, char** argv) {
         {"placeholder_boolean_html_and_overlapping_prefix",
          placeholder_boolean_html_and_overlapping_prefix},
         {"glossary_trie_priority_updates_and_copy", glossary_trie_priority_updates_and_copy},
+        {"placeholder_printf_positional_double_brace_and_scaling",
+         placeholder_printf_positional_double_brace_and_scaling},
+        {"glossary_skip_boundary_and_multibyte_longest_match",
+         glossary_skip_boundary_and_multibyte_longest_match},
     };
     if (argc != 2) {
         return 2;

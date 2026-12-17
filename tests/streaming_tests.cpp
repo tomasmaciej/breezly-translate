@@ -347,6 +347,40 @@ void mixed_terminator_not_ellipsis() {
     CHECK(s.finish());
 }
 
+void unicode_ellipsis_and_cjk_chunk_invariance() {
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
+
+    {
+        auto s = translator.create_stream({"pl", "en"}).value();
+        auto r = s.push("Czekaj... śpisz? Tak. ");
+        CHECK(r && r.value().size() == 2);
+        CHECK(r.value()[0].text == "Czekaj... śpisz?");
+        CHECK(r.value()[1].text == "Tak.");
+        CHECK(s.finish());
+    }
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r = s.push("Подожди... правда? Да. ");
+        CHECK(r && r.value().size() == 2);
+        CHECK(r.value()[0].text == "Подожди... правда?");
+        CHECK(r.value()[1].text == "Да.");
+        CHECK(s.finish());
+    }
+
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r1 = s.push("こんにちは。");
+        CHECK(r1 && r1.value().empty());
+        auto r2 = s.push("」次の文");
+        CHECK(r2 && r2.value().size() == 1);
+        CHECK(r2.value()[0].text == "こんにちは。」");
+        auto fin = s.finish();
+        CHECK(fin && fin.value().size() == 1);
+        CHECK(fin.value()[0].text == "次の文");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -363,6 +397,7 @@ int main(int argc, char** argv) {
         {"quotes_ellipsis_and_cjk_closing", quotes_ellipsis_and_cjk_closing},
         {"multibyte_forced_split_no_spaces", multibyte_forced_split_no_spaces},
         {"mixed_terminator_not_ellipsis", mixed_terminator_not_ellipsis},
+        {"unicode_ellipsis_and_cjk_chunk_invariance", unicode_ellipsis_and_cjk_chunk_invariance},
     };
     if (argc != 2) {
         return 2;

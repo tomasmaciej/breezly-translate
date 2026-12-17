@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string_view>
 #include <variant>
 
 #include "breezly/cache/translation_cache.hpp"
@@ -10,11 +11,13 @@
 namespace breezly::detail {
 
 [[nodiscard]] Result<std::monostate> validate_translation_options(
-    const LanguagePair& normalized_pair, const TranslationOptions& options);
+    const LanguagePair& normalized_pair, const TranslationOptions& options,
+    const LanguageRegistry* registry = nullptr);
 
 Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>& engine,
                                        IModelProvider& provider, const TranslatorConfig& config,
-                                       const TranslationRequest& request, std::stop_token stop,
+                                       std::string_view text, const LanguagePair& languages,
+                                       const TranslationOptions& options, std::stop_token stop,
                                        TranslationCache* cache = nullptr,
                                        const LanguageRegistry* registry = nullptr,
                                        const ILanguageDetector* detector = nullptr);

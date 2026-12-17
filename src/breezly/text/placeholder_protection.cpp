@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdint>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -11,6 +13,9 @@
 
 namespace breezly {
 namespace {
+
+constexpr std::string_view kPhPrefix = "__BREEZLY_PH_";
+constexpr std::string_view kPhSuffix = "__";
 
 bool is_ascii_alpha(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -30,6 +35,65 @@ bool is_ascii_space(char c) noexcept {
 
 char to_ascii_lower(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+std::uint32_t decode_utf8_prev(std::string_view text, std::size_t end) noexcept {
+    if (end == 0 || end > text.size()) {
+        return 0;
+    }
+    std::size_t pos = end - 1;
+    while (pos > 0 && (static_cast<unsigned char>(text[pos]) & 0xC0) == 0x80) {
+        --pos;
+    }
+    const auto b0 = static_cast<unsigned char>(text[pos]);
+    if (b0 < 0x80) {
+        return b0;
+    }
+    if ((b0 & 0xE0) == 0xC0 && pos + 2 <= end) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        return ((b0 & 0x1FU) << 6) | (b1 & 0x3FU);
+    }
+    if ((b0 & 0xF0) == 0xE0 && pos + 3 <= end) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+        return ((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU);
+    }
+    if ((b0 & 0xF8) == 0xF0 && pos + 4 <= end) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+        const auto b3 = static_cast<unsigned char>(text[pos + 3]);
+        return ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
+    }
+    return 0xFFFD;
+}
+
+bool is_unicode_word_codepoint(std::uint32_t cp) noexcept {
+    if (cp < 0x80) {
+        return is_ident_char(static_cast<char>(cp));
+    }
+    if (cp >= 0x00C0 && cp <= 0x024F && cp != 0x00D7 && cp != 0x00F7) {
+        return true;
+    }
+    if (cp >= 0x0370 && cp <= 0x04FF) {
+        return true;
+    }
+    if (cp >= 0x1E00 && cp <= 0x1EFF) {
+        return true;
+    }
+    return false;
+}
+
+bool starts_with_ascii_ci(std::string_view text, std::size_t pos,
+                          std::string_view lower_prefix) noexcept {
+    if (pos + lower_prefix.size() > text.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < lower_prefix.size(); ++i) {
+        if (to_ascii_lower(text[pos + i]) != lower_prefix[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool is_known_html_boolean_attr(std::string_view attr) noexcept {
@@ -61,7 +125,7 @@ bool is_known_html_boolean_attr(std::string_view attr) noexcept {
 }
 
 bool matches_identifier(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
-    if (pos > 0 && is_ident_char(text[pos - 1])) {
+    if (pos > 0 && is_unicode_word_codepoint(decode_utf8_prev(text, pos))) {
         return false;
     }
     if (!is_ascii_alpha(text[pos])) {
@@ -90,8 +154,15 @@ bool matches_braced_variable(std::string_view text, std::size_t pos,
     if (text[pos] != '{') {
         return false;
     }
-    std::size_t end = pos + 1;
-    if (end >= text.size() || !(is_ascii_alpha(text[end]) || text[end] == '_')) {
+    // Do not match an inner '{' of an unclosed '{{bad}' or triple '{{{' sequence.
+    if (pos > 0 && text[pos - 1] == '{') {
+        return false;
+    }
+    // Support both single-braced ({hero}, {0}, {count:d}) and double-braced ({{count}}, {{0}}).
+    const bool is_double = (pos + 1 < text.size() && text[pos + 1] == '{');
+    std::size_t end = pos + (is_double ? 2 : 1);
+    if (end >= text.size() ||
+        !(is_ascii_alpha(text[end]) || is_ascii_digit(text[end]) || text[end] == '_')) {
         return false;
     }
     while (end < text.size() && text[end] != '}') {
@@ -101,21 +172,134 @@ bool matches_braced_variable(std::string_view text, std::size_t pos,
         }
         ++end;
     }
+    if (is_double) {
+        if (end + 1 < text.size() && text[end] == '}' && text[end + 1] == '}') {
+            if (end + 2 < text.size() && text[end + 2] == '}') {
+                return false;
+            }
+            out_len = end + 2 - pos;
+            return true;
+        }
+        return false;
+    }
     if (end < text.size() && text[end] == '}') {
+        if (end + 1 < text.size() && text[end + 1] == '}') {
+            return false;
+        }
         out_len = end + 1 - pos;
         return true;
     }
     return false;
 }
 
+bool is_printf_conversion(char c) noexcept {
+    switch (c) {
+        case 'd':
+        case 'i':
+        case 'u':
+        case 'o':
+        case 'x':
+        case 'X':
+        case 'f':
+        case 'F':
+        case 'e':
+        case 'E':
+        case 'g':
+        case 'G':
+        case 'a':
+        case 'A':
+        case 'c':
+        case 's':
+        case 'p':
+        case '@':
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool matches_printf_token(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
+    if (text[pos] != '%') {
+        return false;
+    }
+    // Avoid matching inside escaped "%%" or immediately after alphanumerics (e.g. "50%off").
+    if (pos > 0) {
+        const char prev = text[pos - 1];
+        if (prev == '%' || is_ascii_alpha(prev) || is_ascii_digit(prev)) {
+            return false;
+        }
+    }
+    std::size_t end = pos + 1;
+    if (end >= text.size()) {
+        return false;
+    }
+    // Optional POSIX positional argument index: [1-9][0-9]*$
+    if (text[end] >= '1' && text[end] <= '9') {
+        std::size_t p = end + 1;
+        while (p < text.size() && is_ascii_digit(text[p])) {
+            ++p;
+        }
+        if (p < text.size() && text[p] == '$') {
+            end = p + 1;
+        }
+    }
+    // Optional flags (intentionally excluding ' ' to avoid false positives like "50% discount").
+    while (end < text.size() &&
+           (text[end] == '-' || text[end] == '+' || text[end] == '#' || text[end] == '0')) {
+        ++end;
+    }
+    // Optional minimum field width.
+    if (end < text.size() && text[end] == '*') {
+        ++end;
+    } else {
+        while (end < text.size() && is_ascii_digit(text[end])) {
+            ++end;
+        }
+    }
+    // Optional precision: .([0-9]*|\*)
+    if (end < text.size() && text[end] == '.') {
+        ++end;
+        if (end < text.size() && text[end] == '*') {
+            ++end;
+        } else {
+            while (end < text.size() && is_ascii_digit(text[end])) {
+                ++end;
+            }
+        }
+    }
+    // Optional length modifier.
+    if (end < text.size()) {
+        const char lc = text[end];
+        if (lc == 'h' || lc == 'l') {
+            ++end;
+            if (end < text.size() && text[end] == lc) {
+                ++end;
+            }
+        } else if (lc == 'j' || lc == 'z' || lc == 't' || lc == 'L') {
+            ++end;
+        }
+    }
+    if (end >= text.size() || !is_printf_conversion(text[end])) {
+        return false;
+    }
+    ++end;
+    // Right boundary: must not be glued to an ASCII identifier char (e.g. "%score").
+    if (end < text.size() && is_ident_char(text[end])) {
+        return false;
+    }
+    out_len = end - pos;
+    return true;
+}
+
 bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
-    constexpr std::string_view kHttp = "http://";
-    constexpr std::string_view kHttps = "https://";
+    if (pos > 0 && is_unicode_word_codepoint(decode_utf8_prev(text, pos))) {
+        return false;
+    }
     std::size_t prefix_len = 0;
-    if (text.substr(pos).starts_with(kHttps)) {
-        prefix_len = kHttps.size();
-    } else if (text.substr(pos).starts_with(kHttp)) {
-        prefix_len = kHttp.size();
+    if (starts_with_ascii_ci(text, pos, "https://")) {
+        prefix_len = 8;
+    } else if (starts_with_ascii_ci(text, pos, "http://")) {
+        prefix_len = 7;
     } else {
         return false;
     }
@@ -297,7 +481,26 @@ bool matches_inline_code(std::string_view text, std::size_t pos, std::size_t& ou
 }
 
 std::string make_token(std::size_t index) {
-    return "__BREEZLY_PH_" + std::to_string(index) + "__";
+    return std::string(kPhPrefix) + std::to_string(index) + std::string(kPhSuffix);
+}
+
+void collect_existing_token_ids(std::string_view sv, std::unordered_set<std::size_t>& used_ids) {
+    std::size_t p = 0;
+    while ((p = sv.find(kPhPrefix, p)) != std::string_view::npos) {
+        const std::size_t num_start = p + kPhPrefix.size();
+        std::size_t num_end = num_start;
+        while (num_end < sv.size() && is_ascii_digit(sv[num_end])) {
+            ++num_end;
+        }
+        if (num_end > num_start && sv.substr(num_end).starts_with(kPhSuffix)) {
+            std::size_t id = 0;
+            const auto [ptr, ec] = std::from_chars(sv.data() + num_start, sv.data() + num_end, id);
+            if (ec == std::errc{} && ptr == sv.data() + num_end) {
+                used_ids.insert(id);
+            }
+        }
+        p = num_start;
+    }
 }
 
 }  // namespace
@@ -336,22 +539,15 @@ Result<ProtectedText> PlaceholderProtector::protect(
         }
     }
 
-    const auto token_collides = [&](std::string_view token) -> bool {
-        if (text.find(token) != std::string_view::npos) {
-            return true;
-        }
-        for (const auto& lit : options_.custom_literals) {
-            if (lit.find(token) != std::string_view::npos) {
-                return true;
-            }
-        }
-        for (std::string_view avoid : avoid_substrings) {
-            if (avoid.find(token) != std::string_view::npos) {
-                return true;
-            }
-        }
-        return false;
-    };
+    // Single-pass O(N) collection of existing __BREEZLY_PH_<id>__ tokens so emit_span() is O(1).
+    std::unordered_set<std::size_t> used_token_ids;
+    collect_existing_token_ids(text, used_token_ids);
+    for (const auto& lit : options_.custom_literals) {
+        collect_existing_token_ids(lit, used_token_ids);
+    }
+    for (std::string_view avoid : avoid_substrings) {
+        collect_existing_token_ids(avoid, used_token_ids);
+    }
 
     std::string out;
     out.reserve(text.size());
@@ -359,10 +555,10 @@ Result<ProtectedText> PlaceholderProtector::protect(
     std::size_t next_id = 0;
 
     const auto emit_span = [&](std::string_view original, PlaceholderKind kind) {
-        std::string token;
-        do {
-            token = make_token(next_id++);
-        } while (token_collides(token));
+        while (!used_token_ids.empty() && used_token_ids.contains(next_id)) {
+            ++next_id;
+        }
+        std::string token = make_token(next_id++);
         out.append(token);
         spans.push_back(ProtectedSpan{std::move(token), std::string(original), kind});
     };
@@ -404,6 +600,11 @@ Result<ProtectedText> PlaceholderProtector::protect(
             i += len;
             continue;
         }
+        if (options_.protect_printf_tokens && matches_printf_token(text, i, len)) {
+            emit_span(text.substr(i, len), PlaceholderKind::printf_spec);
+            i += len;
+            continue;
+        }
         if (options_.protect_identifiers && matches_identifier(text, i, len)) {
             emit_span(text.substr(i, len), PlaceholderKind::identifier);
             i += len;
@@ -433,9 +634,6 @@ Result<std::string> PlaceholderProtector::restore(std::string_view translated_te
         lookup.emplace(span.token, span.original);
     }
 
-    constexpr std::string_view kPrefix = "__BREEZLY_PH_";
-    constexpr std::string_view kSuffix = "__";
-
     std::string result;
     result.reserve(translated_text.size());
     std::unordered_set<std::string_view> seen_tokens;
@@ -443,21 +641,21 @@ Result<std::string> PlaceholderProtector::restore(std::string_view translated_te
 
     std::size_t pos = 0;
     while (pos < translated_text.size()) {
-        const std::size_t hit = translated_text.find(kPrefix, pos);
+        const std::size_t hit = translated_text.find(kPhPrefix, pos);
         if (hit == std::string_view::npos) {
             result.append(translated_text.substr(pos));
             break;
         }
         result.append(translated_text.substr(pos, hit - pos));
 
-        const std::size_t num_start = hit + kPrefix.size();
+        const std::size_t num_start = hit + kPhPrefix.size();
         std::size_t num_end = num_start;
         while (num_end < translated_text.size() && translated_text[num_end] >= '0' &&
                translated_text[num_end] <= '9') {
             ++num_end;
         }
-        if (num_end > num_start && translated_text.substr(num_end).starts_with(kSuffix)) {
-            const std::size_t token_end = num_end + kSuffix.size();
+        if (num_end > num_start && translated_text.substr(num_end).starts_with(kPhSuffix)) {
+            const std::size_t token_end = num_end + kPhSuffix.size();
             const std::string_view candidate = translated_text.substr(hit, token_end - hit);
             const auto it = lookup.find(candidate);
             if (it != lookup.end()) {

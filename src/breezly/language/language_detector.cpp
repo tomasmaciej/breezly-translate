@@ -249,8 +249,11 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         }
     };
 
+    constexpr std::size_t kMaxSampleBytes = 32 * 1024;
+    const std::size_t scan_limit = std::min(text.size(), kMaxSampleBytes);
+
     std::size_t i = 0;
-    while (i < text.size()) {
+    while (i < scan_limit) {
         const std::uint32_t cp = next_codepoint(text, i);
 
         // Spanish inverted punctuation is a strong signal even outside letters.
@@ -506,12 +509,17 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         return LanguageDetectionResult{"und", 0.0f, false, {}};
     }
 
-    std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-        if (a.second != b.second) {
-            return a.second > b.second;
-        }
-        return a.first < b.first;
-    });
+    if (!allowed_normalized.empty()) {
+        std::stable_sort(ranked.begin(), ranked.end(),
+                         [](const auto& a, const auto& b) { return a.second > b.second; });
+    } else {
+        std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
+            if (a.second != b.second) {
+                return a.second > b.second;
+            }
+            return a.first < b.first;
+        });
+    }
 
     // Dampen confidence on very weak Latin evidence (e.g. a single ambiguous token).
     const double top_score = ranked.front().second;

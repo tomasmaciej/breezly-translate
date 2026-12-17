@@ -168,6 +168,22 @@ void language_registry_and_aliases() {
     auto session = translator.create_session({"polish", "english"}).value();
     CHECK(session.languages() == (LanguagePair{"pl", "en"}));
     CHECK(session.translate("Cześć"));
+
+    LanguageRegistry alias_reg;
+    CHECK(alias_reg.register_alias("pol", "pl"));
+    const auto reg_pair = alias_reg.register_pair({"en", "pol"});
+    CHECK(reg_pair && reg_pair.value() == (LanguagePair{"en", "pl"}));
+    CHECK(alias_reg.supports_pair({"en", "pol"}));
+    CHECK(alias_reg.supports_pair({"en", "pl"}));
+    CHECK(alias_reg.register_language("pol", "Polish"));
+    CHECK(alias_reg.display_name("pl") == "Polish");
+    CHECK(alias_reg.display_name("pol") == "Polish");
+
+    LanguageRegistry rev_reg;
+    CHECK(rev_reg.register_pair({"en", "pol"}));
+    CHECK(rev_reg.register_alias("pol", "pl"));
+    CHECK(rev_reg.supports_pair({"en", "pl"}));
+    CHECK(rev_reg.supports_pair({"en", "pol"}));
 }
 
 void cache_no_poisoning() {
@@ -216,12 +232,16 @@ void cache_byte_bound_zero_and_overwrite() {
     CHECK(zero_cache.get({pair, "mock", "m", "1", "a"}) == std::nullopt);
     CHECK(zero_cache.stats().entries == 0 && zero_cache.stats().misses == 1);
 
-    // Byte-bound eviction while entries < max_entries
-    TranslationCache byte_cache(TranslationCacheConfig{.max_entries = 100, .max_bytes = 45});
-    byte_cache.put({pair, "mock", "m", "1", "1234567890"}, "aaaaaaaaaa");  // ~30 bytes
+    TranslationCache probe_cache(TranslationCacheConfig{.max_entries = 10, .max_bytes = 65536});
+    probe_cache.put({pair, "mock", "m", "1", "1234567890"}, "aaaaaaaaaa");
+    const std::size_t one_entry_bytes = probe_cache.stats().bytes;
+    CHECK(one_entry_bytes > 30);
+
+    TranslationCache byte_cache(
+        TranslationCacheConfig{.max_entries = 100, .max_bytes = one_entry_bytes + 16});
+    byte_cache.put({pair, "mock", "m", "1", "1234567890"}, "aaaaaaaaaa");
     CHECK(byte_cache.stats().entries == 1);
-    byte_cache.put({pair, "mock", "m", "1", "abcdefghij"},
-                   "bbbbbbbbbb");  // ~30 bytes -> evicts first
+    byte_cache.put({pair, "mock", "m", "1", "abcdefghij"}, "bbbbbbbbbb");
     CHECK(byte_cache.stats().entries == 1);
     CHECK(byte_cache.stats().evictions == 1);
     CHECK(byte_cache.get({pair, "mock", "m", "1", "1234567890"}) == std::nullopt);

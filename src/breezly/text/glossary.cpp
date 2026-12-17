@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <limits>
 #include <unordered_set>
@@ -174,6 +175,25 @@ bool contains_token_prefix(std::string_view sv) noexcept {
     return sv.find(kGlossaryTokenPrefix) != std::string_view::npos;
 }
 
+void collect_existing_glossary_ids(std::string_view sv, std::unordered_set<std::size_t>& used_ids) {
+    std::size_t p = 0;
+    while ((p = sv.find(kGlossaryTokenPrefix, p)) != std::string_view::npos) {
+        const std::size_t num_start = p + kGlossaryTokenPrefix.size();
+        std::size_t num_end = num_start;
+        while (num_end < sv.size() && sv[num_end] >= '0' && sv[num_end] <= '9') {
+            ++num_end;
+        }
+        if (num_end > num_start && sv.substr(num_end).starts_with(kGlossaryTokenSuffix)) {
+            std::size_t id = 0;
+            const auto [ptr, ec] = std::from_chars(sv.data() + num_start, sv.data() + num_end, id);
+            if (ec == std::errc{} && ptr == sv.data() + num_end) {
+                used_ids.insert(id);
+            }
+        }
+        p = num_start;
+    }
+}
+
 }  // namespace
 
 Glossary::Glossary(LanguagePair languages) : languages_(std::move(languages)) {}
@@ -342,29 +362,22 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
     const bool any_collision_possible =
         text_has_token_prefix || (targets_with_token_prefix_ > 0) || skip_has_token_prefix;
 
-    const auto token_collides = [&](std::string_view token) noexcept -> bool {
-        if (!any_collision_possible) {
-            return false;
-        }
-        if (text_has_token_prefix && text.find(token) != std::string_view::npos) {
-            return true;
+    std::unordered_set<std::size_t> used_token_ids;
+    if (any_collision_possible) {
+        if (text_has_token_prefix) {
+            collect_existing_glossary_ids(text, used_token_ids);
         }
         if (targets_with_token_prefix_ > 0) {
             for (const auto& compiled : rules_) {
-                if (compiled.rule.target_term.find(token) != std::string_view::npos) {
-                    return true;
-                }
+                collect_existing_glossary_ids(compiled.rule.target_term, used_token_ids);
             }
         }
         if (skip_has_token_prefix) {
             for (const auto& skip : skip_tokens) {
-                if (skip.find(token) != std::string_view::npos) {
-                    return true;
-                }
+                collect_existing_glossary_ids(skip, used_token_ids);
             }
         }
-        return false;
-    };
+    }
 
     const auto starts_with_skip_token = [&](std::size_t pos) noexcept -> bool {
         if (!has_skip_tokens || pos >= text.size() || !has_skip_first(text[pos])) {
@@ -436,11 +449,16 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
             if (!terminals.empty()) {
                 const std::size_t candidate_len = scan_pos - i;
                 for (std::size_t rule_idx : terminals) {
-                    if (best_rule_idx != kNoRule &&
-                        !rule_has_higher_priority(rules_[rule_idx], rules_[best_rule_idx])) {
-                        // terminal_rules is sorted by descending priority, so no later entry here
-                        // can beat best_rule_idx.
-                        break;
+                    if (best_rule_idx != kNoRule) {
+                        if (candidate_len < best_matched_len) {
+                            break;
+                        }
+                        if (candidate_len == best_matched_len &&
+                            !rule_has_higher_priority(rules_[rule_idx], rules_[best_rule_idx])) {
+                            // terminal_rules is sorted by descending priority, so no later entry
+                            // here can beat best_rule_idx at the same match length.
+                            break;
+                        }
                     }
                     const CompiledRule& compiled = rules_[rule_idx];
                     if (compiled.rule.case_sensitive &&
@@ -472,7 +490,8 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
                 }
             }
 
-            if (scan_pos >= text.size() || trie_[node].children.empty()) {
+            if (scan_pos >= text.size() || trie_[node].children.empty() ||
+                starts_with_skip_token(scan_pos)) {
                 break;
             }
             const auto next_b = static_cast<unsigned char>(text[scan_pos]);
@@ -498,10 +517,10 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
             out.append(text.data() + copy_start, i - copy_start);
         }
 
-        std::string token;
-        do {
-            token = make_glossary_token(next_id++);
-        } while (token_collides(token));
+        while (!used_token_ids.empty() && used_token_ids.contains(next_id)) {
+            ++next_id;
+        }
+        std::string token = make_glossary_token(next_id++);
 
         out.append(token);
         replacements.emplace(std::move(token), rules_[best_rule_idx].rule.target_term);

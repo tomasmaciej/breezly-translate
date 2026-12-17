@@ -1,7 +1,6 @@
 #include "breezly/core/translation_session.hpp"
 
 #include <new>
-#include <string>
 #include <utility>
 
 #include "breezly/core/translation_pipeline.hpp"
@@ -24,10 +23,14 @@ TranslationSession::TranslationSession(std::shared_ptr<ITranslationEngine> engin
 
 Result<TranslationResult> TranslationSession::translate(std::string_view text,
                                                         std::stop_token stop) const {
+    if (!provider_) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "TranslationSession is in a moved-from state",
+                                {}};
+    }
     try {
-        return detail::run_pipeline(engine_, *provider_, config_,
-                                    TranslationRequest{std::string(text), languages_, options_},
-                                    stop, cache_.get(), registry_.get());
+        return detail::run_pipeline(engine_, *provider_, config_, text, languages_, options_, stop,
+                                    cache_.get(), registry_.get());
     } catch (const std::bad_alloc&) {
         return TranslationError{
             TranslationErrorCode::insufficient_memory, "Session translation allocation failed", {}};
@@ -39,6 +42,11 @@ Result<TranslationResult> TranslationSession::translate(std::string_view text,
 }
 
 Result<TranslationStream> TranslationSession::create_stream(StreamOptions options) const {
+    if (!provider_) {
+        return TranslationError{TranslationErrorCode::invalid_argument,
+                                "TranslationSession is in a moved-from state",
+                                {}};
+    }
     if (options.max_buffer_bytes == 0) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "Stream max_buffer_bytes must be greater than zero",
@@ -53,8 +61,8 @@ Result<TranslationStream> TranslationSession::create_stream(StreamOptions option
     if (!options.use_cache_override) {
         options.translation_options.use_cache = options_.use_cache;
     }
-    auto options_valid =
-        detail::validate_translation_options(languages_, options.translation_options);
+    auto options_valid = detail::validate_translation_options(
+        languages_, options.translation_options, registry_.get());
     if (!options_valid) {
         return std::move(options_valid).error();
     }

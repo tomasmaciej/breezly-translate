@@ -180,6 +180,34 @@ void detect_german_uppercase_sharp_s() {
     CHECK(res && res.value().language == "de" && res.value().is_reliable);
 }
 
+void detect_limits_exceptions_and_regional_order() {
+    auto engine = std::make_shared<MockEngine>();
+
+    Translator small_tr(engine, TranslatorConfig{.max_input_bytes = 8, .max_output_bytes = 64});
+    expect_error(small_tr.detect_language("This text is definitely longer than 8 bytes."),
+                 TranslationErrorCode::input_too_large);
+
+    class ThrowingDetector final : public ILanguageDetector {
+       public:
+        Result<LanguageDetectionResult> detect(std::string_view,
+                                               const LanguageDetectionOptions&) const override {
+            throw std::runtime_error("detector boom");
+        }
+    };
+    Translator throw_tr(engine, {}, {}, {}, {}, std::make_shared<ThrowingDetector>());
+    expect_error(throw_tr.detect_language("Hello"), TranslationErrorCode::internal_error);
+
+    HeuristicLanguageDetector detector;
+    const auto us_first =
+        detector.detect("Hello world, please translate this sentence.",
+                        {.max_candidates = 2, .allowed_languages = {"en-US", "en-GB"}});
+    CHECK(us_first && us_first.value().language == "en-US");
+    const auto gb_first =
+        detector.detect("Hello world, please translate this sentence.",
+                        {.max_candidates = 2, .allowed_languages = {"en-GB", "en-US"}});
+    CHECK(gb_first && gb_first.value().language == "en-GB");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -192,6 +220,8 @@ int main(int argc, char** argv) {
         {"detect_allowed_regional_and_unknown", detect_allowed_regional_and_unknown},
         {"detect_mixed_han_and_kana", detect_mixed_han_and_kana},
         {"detect_german_uppercase_sharp_s", detect_german_uppercase_sharp_s},
+        {"detect_limits_exceptions_and_regional_order",
+         detect_limits_exceptions_and_regional_order},
     };
     if (argc != 2) {
         return 2;

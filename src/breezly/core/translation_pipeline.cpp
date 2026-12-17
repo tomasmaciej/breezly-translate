@@ -23,30 +23,7 @@ bool is_auto_language(std::string_view tag) noexcept {
            lower(tag[3]) == 'o';
 }
 
-}  // namespace
-
-Result<std::monostate> validate_translation_options(const LanguagePair& normalized_pair,
-                                                    const TranslationOptions& options) {
-    if (options.glossary) {
-        const auto& gl = options.glossary->languages();
-        if (!gl.source.empty() || !gl.target.empty()) {
-            auto gl_source = normalize_language_tag(gl.source);
-            if (!gl_source) {
-                return std::move(gl_source).error();
-            }
-            auto gl_target = normalize_language_tag(gl.target);
-            if (!gl_target) {
-                return std::move(gl_target).error();
-            }
-            LanguagePair normalized_glossary{std::move(gl_source).value(),
-                                             std::move(gl_target).value()};
-            if (normalized_glossary != normalized_pair) {
-                return TranslationError{TranslationErrorCode::invalid_argument,
-                                        "Glossary language pair does not match request languages",
-                                        {}};
-            }
-        }
-    }
+Result<std::monostate> validate_placeholder_options(const TranslationOptions& options) {
     if (options.placeholder_protection) {
         for (const auto& lit : options.placeholder_protection->custom_literals) {
             if (lit.empty()) {
@@ -64,9 +41,40 @@ Result<std::monostate> validate_translation_options(const LanguagePair& normaliz
     return std::monostate{};
 }
 
+}  // namespace
+
+Result<std::monostate> validate_translation_options(const LanguagePair& normalized_pair,
+                                                    const TranslationOptions& options,
+                                                    const LanguageRegistry* registry) {
+    if (options.glossary) {
+        const auto& gl = options.glossary->languages();
+        if (!gl.source.empty() || !gl.target.empty()) {
+            auto gl_source =
+                registry ? registry->resolve_tag(gl.source) : normalize_language_tag(gl.source);
+            if (!gl_source) {
+                return std::move(gl_source).error();
+            }
+            auto gl_target =
+                registry ? registry->resolve_tag(gl.target) : normalize_language_tag(gl.target);
+            if (!gl_target) {
+                return std::move(gl_target).error();
+            }
+            LanguagePair normalized_glossary{std::move(gl_source).value(),
+                                             std::move(gl_target).value()};
+            if (normalized_glossary != normalized_pair) {
+                return TranslationError{TranslationErrorCode::invalid_argument,
+                                        "Glossary language pair does not match request languages",
+                                        {}};
+            }
+        }
+    }
+    return validate_placeholder_options(options);
+}
+
 Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>& engine,
                                        IModelProvider& provider, const TranslatorConfig& config,
-                                       const TranslationRequest& request, std::stop_token stop,
+                                       std::string_view text, const LanguagePair& languages,
+                                       const TranslationOptions& options, std::stop_token stop,
                                        TranslationCache* cache, const LanguageRegistry* registry,
                                        const ILanguageDetector* detector) {
     std::string engine_id;
@@ -84,28 +92,28 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         if (stop.stop_requested()) {
             return fail(TranslationErrorCode::cancelled, "Translation cancelled");
         }
-        if (request.text.size() > config.max_input_bytes) {
+        if (text.size() > config.max_input_bytes) {
             return fail(TranslationErrorCode::input_too_large,
                         "Input exceeds configured byte limit");
         }
-        if (!is_valid_utf8(request.text)) {
+        if (!is_valid_utf8(text)) {
             return fail(TranslationErrorCode::invalid_utf8, "Input is not valid UTF-8");
         }
 
-        auto target = registry ? registry->resolve_tag(request.languages.target)
-                               : normalize_language_tag(request.languages.target);
+        auto target = registry ? registry->resolve_tag(languages.target)
+                               : normalize_language_tag(languages.target);
         if (!target) {
             return std::move(target).error();
         }
 
-        const bool source_is_auto = is_auto_language(request.languages.source);
+        const bool source_is_auto = is_auto_language(languages.source);
         LanguageTag resolved_source;
         if (source_is_auto) {
             if (!detector) {
                 return fail(TranslationErrorCode::unsupported_language,
                             "Language detection is not configured");
             }
-            if (request.text.empty()) {
+            if (text.empty()) {
                 return fail(TranslationErrorCode::unsupported_language,
                             "Cannot detect source language for empty input");
             }
@@ -121,7 +129,7 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                     det_opts.allowed_languages.push_back(target.value());
                 }
             }
-            auto detected = detector->detect(request.text, det_opts);
+            auto detected = detector->detect(text, det_opts);
             if (!detected) {
                 return std::move(detected).error();
             }
@@ -129,14 +137,15 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                 return fail(TranslationErrorCode::unsupported_language,
                             "Unable to reliably detect source language");
             }
-            auto norm_detected = normalize_language_tag(detected.value().language);
+            auto norm_detected = registry ? registry->resolve_tag(detected.value().language)
+                                          : normalize_language_tag(detected.value().language);
             if (!norm_detected) {
                 return std::move(norm_detected).error();
             }
             resolved_source = std::move(norm_detected).value();
         } else {
-            auto source = registry ? registry->resolve_tag(request.languages.source)
-                                   : normalize_language_tag(request.languages.source);
+            auto source = registry ? registry->resolve_tag(languages.source)
+                                   : normalize_language_tag(languages.source);
             if (!source) {
                 return std::move(source).error();
             }
@@ -147,27 +156,28 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         if (stop.stop_requested()) {
             return fail(TranslationErrorCode::cancelled, "Translation cancelled");
         }
-        // Identity no-op when source was auto-detected and already matches target: skip
-        // pair-bound glossary validation since no translation is needed.
         if (source_is_auto && pair.source == pair.target) {
-            if (request.text.size() > config.max_output_bytes) {
+            auto pp_valid = validate_placeholder_options(options);
+            if (!pp_valid) {
+                return std::move(pp_valid).error();
+            }
+            if (text.size() > config.max_output_bytes) {
                 return fail(TranslationErrorCode::translation_failed,
                             "Output exceeds configured byte limit");
             }
-            return TranslationResult{request.text, std::move(pair), {}, {}, {}, false};
+            return TranslationResult{std::string(text), std::move(pair), {}, {}, {}, false};
         }
 
-        auto options_valid = validate_translation_options(pair, request.options);
+        auto options_valid = validate_translation_options(pair, options, registry);
         if (!options_valid) {
             return std::move(options_valid).error();
         }
-        // Explicit identity and empty requests are no-ops; no engine or model is needed.
-        if (pair.source == pair.target || request.text.empty()) {
-            if (request.text.size() > config.max_output_bytes) {
+        if (pair.source == pair.target || text.empty()) {
+            if (text.size() > config.max_output_bytes) {
                 return fail(TranslationErrorCode::translation_failed,
                             "Output exceeds configured byte limit");
             }
-            return TranslationResult{request.text, std::move(pair), {}, {}, {}, false};
+            return TranslationResult{std::string(text), std::move(pair), {}, {}, {}, false};
         }
         if (registry && !registry->supports_pair(pair)) {
             return fail(TranslationErrorCode::unsupported_language_pair,
@@ -194,51 +204,51 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
             model.max_concurrency == 0 || !model.supports(pair)) {
             return fail(TranslationErrorCode::internal_error, "Inconsistent model descriptor");
         }
-        if (model.max_input_bytes && request.text.size() > *model.max_input_bytes) {
+        if (model.max_input_bytes && text.size() > *model.max_input_bytes) {
             return fail(TranslationErrorCode::input_too_large, "Input exceeds model byte limit");
         }
 
-        // Pre-processing: protect placeholders first, then mask glossary terms while skipping
-        // placeholder tokens verbatim so rules cannot corrupt generated placeholder tokens.
-        std::string prepared_text = request.text;
+        std::string prepared_text;
+        std::string_view prepared_view = text;
         std::vector<ProtectedSpan> protected_spans;
         std::unordered_map<std::string, std::string> glossary_replacements;
         std::optional<PlaceholderProtector> protector;
 
-        if (request.options.placeholder_protection) {
-            protector.emplace(*request.options.placeholder_protection);
+        if (options.placeholder_protection) {
+            protector.emplace(*options.placeholder_protection);
             std::vector<std::string_view> avoid_substrings;
-            if (request.options.glossary && !request.options.glossary->empty()) {
-                avoid_substrings = request.options.glossary->target_terms();
+            if (options.glossary && !options.glossary->empty()) {
+                avoid_substrings = options.glossary->target_terms();
             }
-            auto protected_res = protector->protect(prepared_text, avoid_substrings);
+            auto protected_res = protector->protect(prepared_view, avoid_substrings);
             if (!protected_res) {
                 return std::move(protected_res).error();
             }
             prepared_text = std::move(protected_res.value().text);
+            prepared_view = prepared_text;
             protected_spans = std::move(protected_res.value().spans);
         }
 
-        if (request.options.glossary && !request.options.glossary->empty()) {
+        if (options.glossary && !options.glossary->empty()) {
             std::vector<std::string> skip_tokens;
             skip_tokens.reserve(protected_spans.size());
             for (const auto& span : protected_spans) {
                 skip_tokens.push_back(span.token);
             }
-            auto masked =
-                request.options.glossary->apply_before_translation(prepared_text, skip_tokens);
+            auto masked = options.glossary->apply_before_translation(prepared_view, skip_tokens);
             if (!masked) {
                 return std::move(masked).error();
             }
             prepared_text = std::move(masked.value().text);
+            prepared_view = prepared_text;
             glossary_replacements = std::move(masked.value().replacements);
         }
 
-        if (prepared_text.size() > config.max_input_bytes) {
+        if (prepared_view.size() > config.max_input_bytes) {
             return fail(TranslationErrorCode::input_too_large,
                         "Prepared input exceeds configured byte limit");
         }
-        if (model.max_input_bytes && prepared_text.size() > *model.max_input_bytes) {
+        if (model.max_input_bytes && prepared_view.size() > *model.max_input_bytes) {
             return fail(TranslationErrorCode::input_too_large,
                         "Prepared input exceeds model byte limit");
         }
@@ -248,11 +258,11 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
 
         std::string output;
         bool from_cache = false;
-        const bool cache_enabled = (cache != nullptr && request.options.use_cache);
+        const bool cache_enabled = (cache != nullptr && options.use_cache);
         TranslationCacheKey cache_key;
         if (cache_enabled) {
             cache_key = TranslationCacheKey{
-                pair, engine_id, model.model_id, model.version, prepared_text,
+                pair, engine_id, model.model_id, model.version, std::string(prepared_view),
             };
             if (auto cached = cache->get(cache_key)) {
                 output = std::move(*cached);
@@ -274,8 +284,8 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                     return TranslationError{TranslationErrorCode::cancelled,
                                             "Translation cancelled", engine_id};
                 }
-                return lease.value().model().translate({prepared_text, pair}, stop);
-            }();  // Release the lease before postprocessing.
+                return lease.value().model().translate({prepared_view, pair}, stop);
+            }();
 
             if (stop.stop_requested()) {
                 return fail(TranslationErrorCode::cancelled, "Translation cancelled");
@@ -296,10 +306,9 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
             engine_output_for_cache = output;
         }
 
-        // Post-processing in reverse order: restore glossary terms, then placeholders.
         if (!glossary_replacements.empty()) {
             auto restored =
-                request.options.glossary->restore_after_translation(output, glossary_replacements);
+                options.glossary->restore_after_translation(output, glossary_replacements);
             if (!restored) {
                 return with_engine(std::move(restored).error());
             }
@@ -322,7 +331,6 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
             return fail(TranslationErrorCode::translation_failed,
                         "Restored output is not valid UTF-8");
         }
-        // Populate cache only after restoration and output validations succeed.
         if (cache_enabled && !from_cache) {
             cache->put(std::move(cache_key), std::move(engine_output_for_cache));
         }

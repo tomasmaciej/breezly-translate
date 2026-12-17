@@ -25,6 +25,37 @@ TranslationStream::TranslationStream(std::shared_ptr<ITranslationEngine> engine,
     }
 }
 
+TranslationStream::TranslationStream(TranslationStream&& other) noexcept
+    : engine_(std::move(other.engine_)),
+      provider_(std::move(other.provider_)),
+      config_(other.config_),
+      languages_(std::move(other.languages_)),
+      translation_options_(std::move(other.translation_options_)),
+      buffer_(std::move(other.buffer_)),
+      cache_(std::move(other.cache_)),
+      registry_(std::move(other.registry_)),
+      state_(other.state_) {
+    other.state_ = StreamState::failed;
+    other.buffer_.clear();
+}
+
+TranslationStream& TranslationStream::operator=(TranslationStream&& other) noexcept {
+    if (this != &other) {
+        engine_ = std::move(other.engine_);
+        provider_ = std::move(other.provider_);
+        config_ = other.config_;
+        languages_ = std::move(other.languages_);
+        translation_options_ = std::move(other.translation_options_);
+        buffer_ = std::move(other.buffer_);
+        cache_ = std::move(other.cache_);
+        registry_ = std::move(other.registry_);
+        state_ = other.state_;
+        other.state_ = StreamState::failed;
+        other.buffer_.clear();
+    }
+    return *this;
+}
+
 Result<std::vector<TranslationResult>> TranslationStream::push(std::string_view chunk,
                                                                std::stop_token stop) {
     if (state_ != StreamState::active) {
@@ -112,10 +143,16 @@ Result<std::vector<TranslationResult>> TranslationStream::translate_segments(
             return TranslationError{
                 TranslationErrorCode::cancelled, "Translation stream cancelled", {}};
         }
+        if (!provider_) {
+            state_ = StreamState::failed;
+            buffer_.clear();
+            return TranslationError{TranslationErrorCode::invalid_stream_state,
+                                    "TranslationStream is in a moved-from state",
+                                    {}};
+        }
         auto translated =
-            detail::run_pipeline(engine_, *provider_, config_,
-                                 TranslationRequest{segment, languages_, translation_options_},
-                                 stop, cache_.get(), registry_.get());
+            detail::run_pipeline(engine_, *provider_, config_, segment, languages_,
+                                 translation_options_, stop, cache_.get(), registry_.get());
         if (!translated) {
             if (translated.error().code == TranslationErrorCode::cancelled) {
                 cancel();

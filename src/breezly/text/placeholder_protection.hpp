@@ -9,11 +9,12 @@
 namespace breezly {
 
 enum class PlaceholderKind {
-    braced_variable,  // e.g. {player_name}, {count:d}
+    braced_variable,  // e.g. {player_name}, {0}, {count:d}, {{count}}
     identifier,       // e.g. NPC_001, QUEST_42
     url,              // e.g. https://example.com/path
     html_or_xml_tag,  // e.g. <br/>, <span class="x">, </span>
     inline_code,      // e.g. `foo()`
+    printf_spec,      // e.g. %s, %1$d, %02x, %.2f
 };
 
 struct PlaceholderProtectionOptions {
@@ -22,6 +23,7 @@ struct PlaceholderProtectionOptions {
     bool protect_urls = true;
     bool protect_html_tags = true;
     bool protect_inline_code = true;
+    bool protect_printf_tokens = true;
     std::vector<std::string> custom_literals;
 };
 
@@ -36,8 +38,8 @@ struct ProtectedText {
     std::vector<ProtectedSpan> spans;
 };
 
-// Protects structured tokens (variables, IDs, URLs, tags, inline code, custom literals)
-// during translation and verifies exact 1:1 restoration afterward.
+// Protects structured tokens (variables, printf specifiers, IDs, URLs, tags, inline code,
+// custom literals) during translation and verifies exact 1:1 restoration afterward.
 class PlaceholderProtector {
    public:
     explicit PlaceholderProtector(PlaceholderProtectionOptions options = {});

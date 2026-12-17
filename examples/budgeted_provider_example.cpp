@@ -75,158 +75,176 @@ class BudgetedLruModelProvider final : public IModelProvider {
         }
         const std::size_t active_footprint = resident + workspace;
         const std::size_t cold_reserve = std::max(peak, active_footprint);
-        const std::string key = make_key(model);
+        try {
+            const std::string key = make_key(engine.get(), model);
 
-        std::unique_lock lock(state_->mutex);
-        while (true) {
-            if (stop.stop_requested()) {
-                return TranslationError{TranslationErrorCode::cancelled, "Acquisition cancelled",
-                                        model.engine_id};
-            }
-
-            auto it = state_->slots.find(key);
-            if (it != state_->slots.end()) {
-                Slot& slot = it->second;
-                if (slot.loading || slot.active_leases >= slot.max_concurrency) {
-                    state_->cv.wait(lock, stop, [&] {
-                        const auto cur = state_->slots.find(key);
-                        return cur == state_->slots.end() ||
-                               (!cur->second.loading &&
-                                cur->second.active_leases < cur->second.max_concurrency);
-                    });
-                    continue;
-                }
-                if (slot.model) {
-                    // Warm hit: reserve only per-call workspace bytes.
-                    if (slot.workspace_bytes > state_->budget_bytes - state_->reserved_bytes) {
-                        std::vector<std::unique_ptr<ITranslationModel>> victims;
-                        if (evict_idle_for_locked(slot.workspace_bytes, key, victims)) {
-                            lock.unlock();
-                            victims.clear();
-                            lock.lock();
-                            continue;
-                        }
-                        if (has_in_flight_or_leased_locked()) {
-                            const std::uint64_t obs_epoch = state_->release_epoch;
-                            state_->cv.wait(lock, stop,
-                                            [&] { return state_->release_epoch != obs_epoch; });
-                            continue;
-                        }
-                        return TranslationError{
-                            TranslationErrorCode::insufficient_memory,
-                            "Model workspace exceeds available memory budget",
-                            model.engine_id,
-                        };
-                    }
-
-                    state_->reserved_bytes += slot.workspace_bytes;
-                    ++slot.active_leases;
-                    slot.last_used = ++state_->lru_clock;
-                    ++state_->cache_hits;
-                    return make_lease_locked(key, slot.model.get(), slot.workspace_bytes,
-                                             model.engine_id);
-                }
-            }
-
-            // Cold load path.
-            if (cold_reserve > state_->budget_bytes) {
-                return TranslationError{
-                    TranslationErrorCode::insufficient_memory,
-                    "Model memory requirement exceeds total provider budget",
-                    model.engine_id,
-                };
-            }
-            if (cold_reserve > state_->budget_bytes - state_->reserved_bytes) {
-                std::vector<std::unique_ptr<ITranslationModel>> victims;
-                if (evict_idle_for_locked(cold_reserve, key, victims)) {
-                    lock.unlock();
-                    victims.clear();
-                    lock.lock();
-                    continue;
-                }
-                if (has_in_flight_or_leased_locked()) {
-                    const std::uint64_t obs_epoch = state_->release_epoch;
-                    state_->cv.wait(lock, stop, [&] { return state_->release_epoch != obs_epoch; });
-                    continue;
-                }
-                return TranslationError{
-                    TranslationErrorCode::insufficient_memory,
-                    "Insufficient memory budget to load model",
-                    model.engine_id,
-                };
-            }
-
-            // Reserve peak memory and mark slot loading before unlocking for I/O + weight load.
-            state_->reserved_bytes += cold_reserve;
-            Slot& slot = state_->slots[key];
-            slot.resident_bytes = resident;
-            slot.workspace_bytes = workspace;
-            slot.max_concurrency = model.max_concurrency;
-            slot.loading = true;
-            lock.unlock();
-
-            Result<std::unique_ptr<ITranslationModel>> loaded = TranslationError{
-                TranslationErrorCode::model_load_failed, "Load aborted", model.engine_id};
-            try {
-                loaded = engine->load_model(model, stop);
-            } catch (const std::bad_alloc&) {
-                loaded = TranslationError{TranslationErrorCode::insufficient_memory,
-                                          "Out of memory while loading model", model.engine_id};
-            } catch (const std::exception& e) {
-                loaded = TranslationError{TranslationErrorCode::model_load_failed, e.what(),
-                                          model.engine_id};
-            } catch (...) {
-                loaded = TranslationError{TranslationErrorCode::model_load_failed,
-                                          "Unknown exception while loading model", model.engine_id};
-            }
-
-            lock.lock();
-            if (!loaded || !loaded.value() || stop.stop_requested()) {
-                std::unique_ptr<ITranslationModel> discard;
-                if (loaded) {
-                    discard = std::move(loaded).value();
-                }
-                state_->reserved_bytes -= cold_reserve;
-                state_->slots.erase(key);
-                ++state_->release_epoch;
-                state_->cv.notify_all();
-                lock.unlock();
-                discard.reset();
-
+            std::unique_lock lock(state_->mutex);
+            while (true) {
                 if (stop.stop_requested()) {
-                    return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                    return TranslationError{TranslationErrorCode::cancelled,
+                                            "Acquisition cancelled", model.engine_id};
+                }
+
+                auto it = state_->slots.find(key);
+                if (it != state_->slots.end()) {
+                    Slot& slot = it->second;
+                    if (slot.loading || slot.active_leases >= slot.max_concurrency) {
+                        state_->cv.wait(lock, stop, [&] {
+                            const auto cur = state_->slots.find(key);
+                            return cur == state_->slots.end() ||
+                                   (!cur->second.loading &&
+                                    cur->second.active_leases < cur->second.max_concurrency);
+                        });
+                        continue;
+                    }
+                    if (slot.model) {
+                        // Warm hit: reserve only per-call workspace bytes.
+                        if (slot.workspace_bytes > state_->budget_bytes - state_->reserved_bytes) {
+                            std::vector<EvictedModel> victims;
+                            if (evict_idle_for_locked(slot.workspace_bytes, key, victims)) {
+                                lock.unlock();
+                                victims.clear();
+                                lock.lock();
+                                continue;
+                            }
+                            if (has_in_flight_or_leased_locked()) {
+                                const std::uint64_t obs_epoch = state_->release_epoch;
+                                state_->cv.wait(lock, stop,
+                                                [&] { return state_->release_epoch != obs_epoch; });
+                                continue;
+                            }
+                            return TranslationError{
+                                TranslationErrorCode::insufficient_memory,
+                                "Model workspace exceeds available memory budget",
+                                model.engine_id,
+                            };
+                        }
+
+                        state_->reserved_bytes += slot.workspace_bytes;
+                        ++slot.active_leases;
+                        slot.last_used = ++state_->lru_clock;
+                        ++state_->cache_hits;
+                        return make_lease_locked(key, slot.model.get(), slot.workspace_bytes,
+                                                 model.engine_id);
+                    }
+                }
+
+                // Cold load path.
+                if (cold_reserve > state_->budget_bytes) {
+                    return TranslationError{
+                        TranslationErrorCode::insufficient_memory,
+                        "Model memory requirement exceeds total provider budget",
+                        model.engine_id,
+                    };
+                }
+                if (cold_reserve > state_->budget_bytes - state_->reserved_bytes) {
+                    std::vector<EvictedModel> victims;
+                    if (evict_idle_for_locked(cold_reserve, key, victims)) {
+                        lock.unlock();
+                        victims.clear();
+                        lock.lock();
+                        continue;
+                    }
+                    if (has_in_flight_or_leased_locked()) {
+                        const std::uint64_t obs_epoch = state_->release_epoch;
+                        state_->cv.wait(lock, stop,
+                                        [&] { return state_->release_epoch != obs_epoch; });
+                        continue;
+                    }
+                    return TranslationError{
+                        TranslationErrorCode::insufficient_memory,
+                        "Insufficient memory budget to load model",
+                        model.engine_id,
+                    };
+                }
+
+                // Insert slot BEFORE adjusting reserved_bytes so std::bad_alloc never leaks budget.
+                auto [slot_it, inserted] = state_->slots.try_emplace(key);
+                (void)inserted;
+                Slot& slot = slot_it->second;
+                state_->reserved_bytes += cold_reserve;
+                slot.engine = engine;
+                slot.resident_bytes = resident;
+                slot.workspace_bytes = workspace;
+                slot.max_concurrency = model.max_concurrency;
+                slot.loading = true;
+                lock.unlock();
+
+                Result<std::unique_ptr<ITranslationModel>> loaded = TranslationError{
+                    TranslationErrorCode::model_load_failed, "Load aborted", model.engine_id};
+                try {
+                    loaded = engine->load_model(model, stop);
+                } catch (const std::bad_alloc&) {
+                    loaded = TranslationError{TranslationErrorCode::insufficient_memory,
+                                              "Out of memory while loading model", model.engine_id};
+                } catch (const std::exception& e) {
+                    loaded = TranslationError{TranslationErrorCode::model_load_failed, e.what(),
+                                              model.engine_id};
+                } catch (...) {
+                    loaded =
+                        TranslationError{TranslationErrorCode::model_load_failed,
+                                         "Unknown exception while loading model", model.engine_id};
+                }
+
+                lock.lock();
+                if (!loaded || !loaded.value() || stop.stop_requested()) {
+                    EvictedModel discard;
+                    if (auto slot_it = state_->slots.find(key); slot_it != state_->slots.end()) {
+                        discard.engine = std::move(slot_it->second.engine);
+                        state_->slots.erase(slot_it);
+                    }
+                    if (loaded) {
+                        discard.model = std::move(loaded).value();
+                    }
+                    state_->reserved_bytes -= cold_reserve;
+                    ++state_->release_epoch;
+                    state_->cv.notify_all();
+                    lock.unlock();
+                    discard.model.reset();
+                    discard.engine.reset();
+
+                    if (stop.stop_requested()) {
+                        return TranslationError{TranslationErrorCode::cancelled,
+                                                "Model load cancelled", model.engine_id};
+                    }
+                    if (!loaded) {
+                        return std::move(loaded).error();
+                    }
+                    return TranslationError{TranslationErrorCode::model_load_failed,
+                                            "Engine returned a null model instance",
                                             model.engine_id};
                 }
-                if (!loaded) {
-                    return std::move(loaded).error();
-                }
-                return TranslationError{TranslationErrorCode::model_load_failed,
-                                        "Engine returned a null model instance", model.engine_id};
-            }
 
-            // Shrink peak load reservation down to (resident + workspace) for the first lease.
-            state_->reserved_bytes -= (cold_reserve - active_footprint);
-            Slot& ready = state_->slots.at(key);
-            ready.model = std::move(loaded).value();
-            ready.loading = false;
-            ready.active_leases = 1;
-            ready.last_used = ++state_->lru_clock;
-            ++state_->loads;
-            ++state_->release_epoch;
-            state_->cv.notify_all();
-            return make_lease_locked(key, ready.model.get(), workspace, model.engine_id);
+                // Shrink peak load reservation down to (resident + workspace) for the first lease.
+                state_->reserved_bytes -= (cold_reserve - active_footprint);
+                Slot& ready = state_->slots.at(key);
+                ready.model = std::move(loaded).value();
+                ready.loading = false;
+                ready.active_leases = 1;
+                ready.last_used = ++state_->lru_clock;
+                ++state_->loads;
+                ++state_->release_epoch;
+                state_->cv.notify_all();
+                return make_lease_locked(key, ready.model.get(), workspace, model.engine_id);
+            }
+        } catch (const std::bad_alloc&) {
+            return TranslationError{TranslationErrorCode::insufficient_memory,
+                                    "Provider allocation failed", model.engine_id};
+        } catch (...) {
+            return TranslationError{TranslationErrorCode::internal_error,
+                                    "Unexpected exception in model provider", model.engine_id};
         }
     }
 
     std::size_t trim_idle() {
-        std::vector<std::unique_ptr<ITranslationModel>> victims;
+        std::vector<EvictedModel> victims;
         {
             std::lock_guard lock(state_->mutex);
             for (auto it = state_->slots.begin(); it != state_->slots.end();) {
                 Slot& slot = it->second;
                 if (!slot.loading && slot.active_leases == 0 && slot.model) {
                     state_->reserved_bytes -= slot.resident_bytes;
-                    victims.push_back(std::move(slot.model));
+                    victims.push_back(EvictedModel{std::move(slot.engine), std::move(slot.model)});
                     it = state_->slots.erase(it);
                 } else {
                     ++it;
@@ -254,7 +272,14 @@ class BudgetedLruModelProvider final : public IModelProvider {
     }
 
    private:
+    // Engine is declared BEFORE model so C++ destroys model before releasing the engine.
+    struct EvictedModel {
+        std::shared_ptr<ITranslationEngine> engine;
+        std::unique_ptr<ITranslationModel> model;
+    };
+
     struct Slot {
+        std::shared_ptr<ITranslationEngine> engine;
         std::unique_ptr<ITranslationModel> model;
         std::size_t resident_bytes = 0;
         std::size_t workspace_bytes = 0;
@@ -307,9 +332,13 @@ class BudgetedLruModelProvider final : public IModelProvider {
         }
     };
 
-    static std::string make_key(const ModelDescriptor& model) {
+    static std::string make_key(const ITranslationEngine* engine, const ModelDescriptor& model) {
+        const std::string ptr_id = std::to_string(reinterpret_cast<std::uintptr_t>(engine));
         std::string key;
-        key.reserve(model.engine_id.size() + model.model_id.size() + model.version.size() + 2);
+        key.reserve(ptr_id.size() + model.engine_id.size() + model.model_id.size() +
+                    model.version.size() + 3);
+        key.append(ptr_id);
+        key.push_back('\0');
         key.append(model.engine_id);
         key.push_back('\0');
         key.append(model.model_id);
@@ -348,7 +377,7 @@ class BudgetedLruModelProvider final : public IModelProvider {
     }
 
     bool evict_idle_for_locked(std::size_t required_bytes, const std::string& skip_key,
-                               std::vector<std::unique_ptr<ITranslationModel>>& victims) {
+                               std::vector<EvictedModel>& victims) {
         struct Candidate {
             std::string key;
             std::uint64_t last_used;
@@ -380,7 +409,8 @@ class BudgetedLruModelProvider final : public IModelProvider {
             if (it != state_->slots.end() && it->second.model) {
                 state_->reserved_bytes -= it->second.resident_bytes;
                 freed += it->second.resident_bytes;
-                victims.push_back(std::move(it->second.model));
+                victims.push_back(
+                    EvictedModel{std::move(it->second.engine), std::move(it->second.model)});
                 state_->slots.erase(it);
                 ++state_->lru_evictions;
             }

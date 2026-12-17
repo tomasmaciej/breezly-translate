@@ -8,7 +8,11 @@ namespace breezly {
 namespace {
 
 void hash_combine(std::size_t& seed, std::size_t value) noexcept {
-    seed ^= value + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+    if constexpr (sizeof(std::size_t) >= 8) {
+        seed ^= value + static_cast<std::size_t>(0x9e3779b97f4a7c15ULL) + (seed << 6) + (seed >> 2);
+    } else {
+        seed ^= value + static_cast<std::size_t>(0x9e3779b9U) + (seed << 6) + (seed >> 2);
+    }
 }
 
 }  // namespace
@@ -30,7 +34,8 @@ TranslationCache::TranslationCache(TranslationCacheConfig config) : config_(conf
 std::size_t TranslationCache::estimate_bytes(const TranslationCacheKey& key,
                                              const std::string& value) noexcept {
     constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
-    std::size_t total = 0;
+    constexpr std::size_t kEntryOverheadBytes = sizeof(Entry) + 64;
+    std::size_t total = kEntryOverheadBytes;
     const auto add_sat = [&](std::size_t n) noexcept {
         total = (n > kMax - total) ? kMax : (total + n);
     };

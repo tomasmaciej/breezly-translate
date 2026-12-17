@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace breezly {
 namespace {
@@ -19,22 +20,30 @@ std::string to_lower_ascii(std::string_view text) {
     return out;
 }
 
+void hash_combine(std::size_t& seed, std::size_t value) noexcept {
+    if constexpr (sizeof(std::size_t) >= 8) {
+        seed ^= value + static_cast<std::size_t>(0x9e3779b97f4a7c15ULL) + (seed << 6) + (seed >> 2);
+    } else {
+        seed ^= value + static_cast<std::size_t>(0x9e3779b9U) + (seed << 6) + (seed >> 2);
+    }
+}
+
 }  // namespace
 
 std::size_t LanguageRegistry::PairHash::operator()(const LanguagePair& pair) const noexcept {
     const std::hash<std::string> hasher;
     std::size_t seed = hasher(pair.source);
-    seed ^= hasher(pair.target) + 0x9e3779b97f4a7c15ULL + (seed << 6) + (seed >> 2);
+    hash_combine(seed, hasher(pair.target));
     return seed;
 }
 
 Result<LanguageTag> LanguageRegistry::register_language(std::string_view tag,
                                                         std::string_view display_name) {
-    auto normalized = normalize_language_tag(tag);
-    if (!normalized) {
-        return std::move(normalized).error();
+    auto resolved = resolve_tag(tag);
+    if (!resolved) {
+        return std::move(resolved).error();
     }
-    LanguageTag canonical = std::move(normalized).value();
+    LanguageTag canonical = std::move(resolved).value();
     languages_.insert(canonical);
     if (!display_name.empty()) {
         display_names_[canonical] = std::string(display_name);
@@ -66,7 +75,37 @@ Result<LanguageTag> LanguageRegistry::register_alias(std::string_view alias,
     if (!canonical) {
         return std::move(canonical).error();
     }
-    aliases_[to_lower_ascii(alias)] = canonical.value();
+    const std::string lower_alias = to_lower_ascii(alias);
+    const LanguageTag& target = canonical.value();
+    aliases_[lower_alias] = target;
+
+    auto norm_alias = normalize_language_tag(alias);
+    if (norm_alias && norm_alias.value() != target) {
+        const LanguageTag& old_tag = norm_alias.value();
+        if (languages_.erase(old_tag) > 0) {
+            auto dn_it = display_names_.find(old_tag);
+            if (dn_it != display_names_.end()) {
+                if (!display_names_.contains(target)) {
+                    display_names_.emplace(target, std::move(dn_it->second));
+                }
+                display_names_.erase(dn_it);
+            }
+        }
+        std::vector<LanguagePair> to_rekey;
+        for (const auto& p : pairs_) {
+            if (p.source == old_tag || p.target == old_tag) {
+                to_rekey.push_back(p);
+            }
+        }
+        for (const auto& old_pair : to_rekey) {
+            pairs_.erase(old_pair);
+            LanguagePair updated{
+                old_pair.source == old_tag ? target : old_pair.source,
+                old_pair.target == old_tag ? target : old_pair.target,
+            };
+            pairs_.insert(std::move(updated));
+        }
+    }
     return canonical;
 }
 
