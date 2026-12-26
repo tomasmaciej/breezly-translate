@@ -20,10 +20,10 @@ concurrency:
 
 jobs:
   lint-and-format:
-    name: Format & Script Checks
+    name: Format, Script & Supply-Chain Checks
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install tools
         run: |
@@ -33,16 +33,98 @@ jobs:
       - name: Check bash script syntax
         run: bash -n scripts/setup_bergamot.sh
 
+      - name: Verify GitHub Actions and Bergamot commit SHA pinning
+        run: |
+          # Every third-party action reference in workflows must be pinned to a 40-char commit SHA.
+          UNPINNED="$(grep -En '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*' .github/workflows/*.yml | grep -Ev '@[0-9a-f]{40}([[:space:]]*(#.*)?$)' || true)"
+          if [ -n "$UNPINNED" ]; then
+            echo "Unpinned GitHub Actions references detected:" >&2
+            echo "$UNPINNED" >&2
+            exit 1
+          fi
+          # Default BERGAMOT_COMMIT in scripts/setup_bergamot.sh must be a 40-char hex SHA.
+          grep -Eq '^DEFAULT_BERGAMOT_COMMIT="[0-9a-fA-F]{40}"$' scripts/setup_bergamot.sh || {
+            echo "DEFAULT_BERGAMOT_COMMIT in scripts/setup_bergamot.sh is not pinned to a 40-char hex SHA" >&2
+            exit 1
+          }
+
       - name: Check C/C++ formatting
         run: |
           cmake -B build/format -G Ninja -DBUILD_TESTING=OFF
           cmake --build build/format --target format-check
 
+  clang-tidy:
+    name: Linux (clang-tidy)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang clang-tidy ninja-build
+
+      - name: Configure with compile_commands.json
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -B build/tidy -G Ninja \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DBUILD_TESTING=OFF \
+            -DBREEZLY_BUILD_EXAMPLES=ON \
+            -DBREEZLY_MLKIT_ANDROID_JNI=ON
+
+      - name: Run clang-tidy on library and engine C++ sources
+        run: |
+          run-clang-tidy -p build/tidy -j "$(nproc)" \
+            '(src|engines|bindings)/.*\.cpp$'
+
+  android-mlkit-bridge:
+    name: Android ML Kit Kotlin Bridge Compile-Check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Compile-check BreezlyMlKitBridge.kt and verify JNI signatures
+        run: |
+          mkdir -p build/kotlin-check/stubs-classes
+          javac -d build/kotlin-check/stubs-classes $(find ci/stubs/mlkit_android -name '*.java')
+          jar cf build/kotlin-check/mlkit-stubs.jar -C build/kotlin-check/stubs-classes .
+          kotlinc -Werror -cp build/kotlin-check/mlkit-stubs.jar \
+            engines/mlkit/platforms/android/BreezlyMlKitBridge.kt \
+            -d build/kotlin-check/breezly-mlkit-bridge.jar
+          SIGS="$(javap -s -cp build/kotlin-check/breezly-mlkit-bridge.jar:build/kotlin-check/mlkit-stubs.jar com.breezly.translate.mlkit.BreezlyMlKitBridge)"
+          echo "$SIGS"
+          for expected in \
+            'supportsLanguage(java.lang.String)' \
+            '(Ljava/lang/String;)Z' \
+            'modelStatus(java.lang.String, java.lang.String)' \
+            '(Ljava/lang/String;Ljava/lang/String;)I' \
+            'ensureDownloaded(java.lang.String, java.lang.String, boolean)' \
+            '(Ljava/lang/String;Ljava/lang/String;Z)I' \
+            'ensureDownloadedCancellable(long, java.lang.String, java.lang.String, boolean)' \
+            '(JLjava/lang/String;Ljava/lang/String;Z)I' \
+            'translateUtf8(java.lang.String, java.lang.String, byte[])' \
+            '(Ljava/lang/String;Ljava/lang/String;[B)[B' \
+            'translateUtf8Cancellable(long, java.lang.String, java.lang.String, byte[])' \
+            '(JLjava/lang/String;Ljava/lang/String;[B)[B' \
+            'cancelOperation(long)' \
+            '(J)V' \
+            'close()' \
+            '()V'; do
+            echo "$SIGS" | grep -Fq -- "$expected" || {
+              echo "Missing expected JNI method/signature: $expected" >&2
+              exit 1
+            }
+          done
+
   fuzz:
     name: Linux (Clang libFuzzer + ASan/UBSan)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install tools
         run: |
@@ -105,7 +187,7 @@ jobs:
             run_example: true
             disable_aslr: true
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install build tools
         run: |
@@ -146,7 +228,7 @@ jobs:
     name: Linux Install, Symbol Isolation & pkg-config
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install tools
         run: |
@@ -219,10 +301,10 @@ jobs:
           ./build/consumer/pc_consumer
 
   macos:
-    name: macOS (AppleClang Release + Shared C ABI)
+    name: macOS (AppleClang Release + Shared C ABI + iOS Bridge Check)
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Configure
         run: |
@@ -238,6 +320,15 @@ jobs:
 
       - name: Test
         run: ctest --test-dir build --output-on-failure --parallel
+
+      - name: Compile-check iOS ML Kit Objective-C++ bridge
+        run: |
+          mkdir -p build/ios-check
+          clang++ -x objective-c++ -std=c++20 -fobjc-arc \
+            -Wall -Wextra -Wpedantic -Werror \
+            -Isrc -Iengines/include -Ici/stubs/mlkit_ios \
+            -c engines/mlkit/platforms/ios/mlkit_ios_bridge.mm \
+            -o build/ios-check/mlkit_ios_bridge.o
 
       - name: Verify strict Mach-O symbol isolation (40 _bt_* symbols only)
         run: |
@@ -258,7 +349,7 @@ jobs:
     name: Windows (MSVC Release + Shared C ABI)
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Configure
         run: |
@@ -305,7 +396,7 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_bergamot_native }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Install Bergamot build prerequisites
         run: |
