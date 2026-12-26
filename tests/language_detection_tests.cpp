@@ -1,3 +1,4 @@
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -51,6 +52,9 @@ void detect_scripts() {
 
     const auto ar = detector.detect("مرحبا بالعالم");
     CHECK(ar && ar.value().language == "ar" && ar.value().is_reliable);
+
+    const auto hi = detector.detect("नमस्ते, आप कैसे हैं? यह हिंदी भाषा है।");
+    CHECK(hi && hi.value().language == "hi" && hi.value().is_reliable);
 }
 
 void detect_latin_languages() {
@@ -151,12 +155,21 @@ void auto_detect_pipeline_and_custom_detector() {
 void detect_allowed_regional_and_unknown() {
     HeuristicLanguageDetector detector;
 
-    // Sibling regional tags (en-US, en-GB, en-AU) must NOT collapse confidence below min_confidence
+    // Sibling regional tags (en-US, en-GB, en-AU) split base probability evenly and report
+    // is_reliable = false because the heuristic detector cannot disambiguate regional variants.
     const auto reg = detector.detect("Hello world, please translate this sentence with care.",
                                      {.max_candidates = 3,
                                       .min_confidence = 0.5f,
                                       .allowed_languages = {"en-US", "en-GB", "en-AU", "pl"}});
-    CHECK(reg && reg.value().is_reliable && reg.value().confidence >= 0.5f);
+    CHECK(reg);
+    CHECK(reg.value().language == "en-US");
+    CHECK(!reg.value().is_reliable);
+    CHECK(reg.value().confidence <= 0.34f);
+    float sum = 0.0f;
+    for (const auto& c : reg.value().candidates) {
+        sum += c.confidence;
+    }
+    CHECK(sum <= 1.001f);
 
     // German text filtered to only {en, pl} must NOT inflate confidence to 1.0
     const auto disallowed = detector.detect(
@@ -201,11 +214,106 @@ void detect_limits_exceptions_and_regional_order() {
     const auto us_first =
         detector.detect("Hello world, please translate this sentence.",
                         {.max_candidates = 2, .allowed_languages = {"en-US", "en-GB"}});
-    CHECK(us_first && us_first.value().language == "en-US");
+    CHECK(us_first && us_first.value().language == "en-US" && !us_first.value().is_reliable);
     const auto gb_first =
         detector.detect("Hello world, please translate this sentence.",
                         {.max_candidates = 2, .allowed_languages = {"en-GB", "en-US"}});
-    CHECK(gb_first && gb_first.value().language == "en-GB");
+    CHECK(gb_first && gb_first.value().language == "en-GB" && !gb_first.value().is_reliable);
+}
+
+void detect_regional_ties_normalized_and_unreliable() {
+    HeuristicLanguageDetector detector;
+
+    // 2-way regional tie: confidence is split (<= 0.5 each, sum <= 1.0) and unreliable
+    const auto tie2 = detector.detect(
+        "Hello world, please translate this sentence with care.",
+        {.max_candidates = 3, .min_confidence = 0.5f, .allowed_languages = {"en-US", "en-GB"}});
+    CHECK(tie2);
+    CHECK(tie2.value().language == "en-US");
+    CHECK(!tie2.value().is_reliable);
+    CHECK(tie2.value().candidates.size() == 2);
+    CHECK(tie2.value().confidence <= 0.501f);
+    CHECK(std::fabs(tie2.value().candidates[0].confidence - tie2.value().candidates[1].confidence) <
+          1e-5f);
+    CHECK(tie2.value().candidates[0].confidence + tie2.value().candidates[1].confidence <= 1.001f);
+
+    // Even with a low min_confidence and max_candidates = 1, a regional tie stays unreliable
+    const auto low_thresh = detector.detect(
+        "Hello world, please translate this sentence with care.",
+        {.max_candidates = 1, .min_confidence = 0.1f, .allowed_languages = {"en-US", "en-GB"}});
+    CHECK(low_thresh);
+    CHECK(low_thresh.value().candidates.size() == 1);
+    CHECK(!low_thresh.value().is_reliable);
+    CHECK(low_thresh.value().confidence <= 0.501f);
+
+    // Duplicate identical tags in allowed_languages must deduplicate and NOT create a false tie
+    const auto dedup = detector.detect("Hello world, please translate this sentence with care.",
+                                       {.max_candidates = 2,
+                                        .min_confidence = 0.5f,
+                                        .allowed_languages = {"en-US", "en-us", "pl"}});
+    CHECK(dedup && dedup.value().language == "en-US" && dedup.value().is_reliable &&
+          dedup.value().confidence >= 0.5f);
+
+    // Non-tied language in a whitelist with regional siblings elsewhere remains reliable
+    const auto pl_ok = detector.detect("Dzień dobry, czy możesz przetłumaczyć ten tekst na polski?",
+                                       {.max_candidates = 3,
+                                        .min_confidence = 0.5f,
+                                        .allowed_languages = {"en-US", "en-GB", "pl"}});
+    CHECK(pl_ok && pl_ok.value().language == "pl" && pl_ok.value().is_reliable);
+}
+
+void detect_unsupported_shared_scripts_calibrated() {
+    HeuristicLanguageDetector detector;
+
+    // Supported shared-script languages remain reliable without claiming bogus 1.0 certainty
+    for (const auto& [expected, sample] :
+         std::vector<std::pair<std::string_view, std::string_view>>{
+             {"ru", "Привет, как дела? Это русский язык."},
+             {"ru", "Привет, мир!"},
+             {"uk", "Привіт, як твої справи? Це українська мова."},
+             {"ar", "مرحبا بالعالم"},
+             {"ar", "هذا نص عربي جميل للترجمة إلى اللغة العربية."},
+             {"hi", "नमस्ते, आप कैसे हैं? यह हिंदी भाषा है।"},
+             {"hi", "यह एक अच्छा दिन है और मैं बाजार जा रहा हूँ।"},
+         }) {
+        const auto res = detector.detect(sample);
+        CHECK(res);
+        CHECK(res.value().language == expected);
+        CHECK(res.value().is_reliable);
+        CHECK(res.value().confidence >= 0.5f && res.value().confidence < 0.99f);
+    }
+
+    // Unsupported languages sharing Cyrillic, Arabic, or Devanagari must NOT get false 1.0
+    // confidence or be marked reliable as ru/uk/ar/hi.
+    const std::vector<std::string_view> unsupported_samples = {
+        // Cyrillic: Serbian (with and without ј), Bulgarian, Belarusian (with and without ў),
+        // Kazakh, neutral Cyrillic
+        "Здраво, како сте? Ово је српски језик.",
+        "Добар дан, како сте данас?",
+        "Здравей, как си? Това е български език.",
+        "Дзякуй, усё добра ў Беларусі.",
+        "Прывітанне, як справы? Гэта беларуская мова.",
+        "Сәлем, қалайсың? Бұл қазақ тілі.",
+        "Космодром галактика планета.",
+        // Arabic script: Persian (standard & Arabic-keyboard), Urdu, neutral Arabic script
+        "سلام، حال شما چطور است؟ این یک متن فارسی است.",
+        "من در خانه هستم و این برای شما خوب است",
+        "السلام علیکم، آپ کیسے ہیں؟ یہ اردو زبان ہے۔",
+        "قلم دفتر سفر",
+        // Devanagari script: Marathi (with and without ळ), Nepali, Sanskrit, neutral Devanagari
+        "सकाळी शाळेत जा.",
+        "तुम्ही कसे आहात? मला मराठी भाषा आवडते आणि हे खूप छान आहे.",
+        "नमस्ते, तपाईंलाई कस्तो छ? यो नेपाली भाषा हो।",
+        "अहं संस्कृतं पठामि। सत्यमेव जयते।",
+        "कमल जल फल",
+    };
+
+    for (std::string_view sample : unsupported_samples) {
+        const auto res = detector.detect(sample);
+        CHECK(res);
+        CHECK(!res.value().is_reliable);
+        CHECK(res.value().confidence < 0.5f);
+    }
 }
 
 }  // namespace
@@ -222,6 +330,10 @@ int main(int argc, char** argv) {
         {"detect_german_uppercase_sharp_s", detect_german_uppercase_sharp_s},
         {"detect_limits_exceptions_and_regional_order",
          detect_limits_exceptions_and_regional_order},
+        {"detect_regional_ties_normalized_and_unreliable",
+         detect_regional_ties_normalized_and_unreliable},
+        {"detect_unsupported_shared_scripts_calibrated",
+         detect_unsupported_shared_scripts_calibrated},
     };
     if (argc != 2) {
         return 2;

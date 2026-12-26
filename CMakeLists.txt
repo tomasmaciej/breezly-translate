@@ -367,7 +367,10 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
     foreach(test_name IN ITEMS detect_scripts detect_latin_languages
             detect_validation_and_undetermined detect_allowed_languages_filter
             auto_detect_pipeline_and_custom_detector detect_allowed_regional_and_unknown
-            detect_mixed_han_and_kana detect_german_uppercase_sharp_s detect_limits_exceptions_and_regional_order)
+            detect_mixed_han_and_kana detect_german_uppercase_sharp_s
+            detect_limits_exceptions_and_regional_order
+            detect_regional_ties_normalized_and_unreliable
+            detect_unsupported_shared_scripts_calibrated)
         add_test(NAME breezly_detect_${test_name} COMMAND breezly_lang_detect_tests ${test_name})
         set_tests_properties(breezly_detect_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()

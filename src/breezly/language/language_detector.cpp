@@ -105,6 +105,57 @@ std::uint32_t to_lower_latin(std::uint32_t cp) noexcept {
     }
 }
 
+std::uint32_t to_lower_cyrillic(std::uint32_t cp) noexcept {
+    if (cp >= 0x0410 && cp <= 0x042F) {
+        return cp + 0x20;  // А-Я -> а-я
+    }
+    if (cp >= 0x0400 && cp <= 0x040F) {
+        return cp + 0x50;  // Ѐ-Џ (incl. Ё, Є, І, Ї, Ј, Ў, Џ) -> ѐ-џ
+    }
+    if (cp == 0x0490) {
+        return 0x0491;  // Ґ -> ґ
+    }
+    return cp;
+}
+
+bool is_cyrillic_other_specific(std::uint32_t low) noexcept {
+    // Serbian / Macedonian / Belarusian / Extended Cyrillic letters not used in ru/uk.
+    if (low == 0x0452 || low == 0x0453 || low == 0x0455 || low == 0x0458 || low == 0x0459 ||
+        low == 0x045A || low == 0x045B || low == 0x045C || low == 0x045E || low == 0x045F) {
+        return true;
+    }
+    return low >= 0x0460 && low <= 0x04FF && low != 0x0490 && low != 0x0491;
+}
+
+bool is_arabic_diacritic_or_tatweel(std::uint32_t cp) noexcept {
+    return (cp >= 0x064B && cp <= 0x065F) || cp == 0x0640 || cp == 0x0670;
+}
+
+bool is_arabic_standard_letter(std::uint32_t cp) noexcept {
+    return (cp >= 0x0621 && cp <= 0x063A) || (cp >= 0x0641 && cp <= 0x064A) || cp == 0x0671;
+}
+
+bool is_arabic_extended_letter(std::uint32_t cp) noexcept {
+    // Extended Arabic-script letters used by Persian, Urdu, Pashto, Kurdish, Sindhi, Uyghur, etc.
+    return (cp >= 0x0672 && cp <= 0x06D5) || cp == 0x06EE || cp == 0x06EF ||
+           (cp >= 0x06FA && cp <= 0x06FC) || cp == 0x06FF || (cp >= 0x0750 && cp <= 0x077F);
+}
+
+bool is_devanagari_non_hindi_specific(std::uint32_t cp) noexcept {
+    // Marathi/Konkani/Vedic ळ (U+0933), ऴ (U+0934), and Sindhi/Kashmiri Devanagari extensions.
+    return cp == 0x0933 || cp == 0x0934 || cp == 0x0972 || (cp >= 0x0973 && cp <= 0x0977) ||
+           (cp >= 0x097B && cp <= 0x097F);
+}
+
+bool has_arabic_definite_prefix(std::string_view word) noexcept {
+    // Minimum 4 Arabic letters (8 UTF-8 bytes) to avoid short false positives.
+    if (word.size() < 8) {
+        return false;
+    }
+    return word.starts_with("ال") || word.starts_with("بال") || word.starts_with("وال") ||
+           word.starts_with("فال") || word.starts_with("كال") || word.starts_with("لل");
+}
+
 std::string_view base_language_subtag(std::string_view tag) noexcept {
     const std::size_t dash = tag.find('-');
     return dash == std::string_view::npos ? tag : tag.substr(0, dash);
@@ -199,6 +250,112 @@ const std::vector<WordLexicon>& latin_lexicons() {
     return kLexicons;
 }
 
+struct SharedScriptLexicons {
+    std::unordered_set<std::string_view> ru_strong;
+    std::unordered_set<std::string_view> ru_common;
+    std::unordered_set<std::string_view> uk_strong;
+    std::unordered_set<std::string_view> uk_common;
+    std::unordered_set<std::string_view> other_cyrillic;
+    std::unordered_set<std::string_view> ar_words;
+    std::unordered_set<std::string_view> other_arabic;
+    std::unordered_set<std::string_view> hi_words;
+    std::unordered_set<std::string_view> other_devanagari;
+};
+
+const SharedScriptLexicons& shared_script_lexicons() {
+    static const SharedScriptLexicons kLexicons = {
+        // ru_strong
+        {"это",     "привет",     "дела",         "русский", "язык",    "что",     "для",
+         "но",      "она",        "они",          "все",     "всё",     "только",  "очень",
+         "спасибо", "пожалуйста", "здравствуйте", "добрый",  "день",    "утро",    "перевод",
+         "есть",    "будет",      "если",         "когда",   "где",     "потому",  "через",
+         "можно",   "нужно",      "здесь",        "сейчас",  "его",     "её",      "их",
+         "этот",    "эта",        "эти",          "который", "которая", "которые", "уже",
+         "ещё",     "еще",        "тоже",         "нет",     "между",   "после",   "перед",
+         "было",    "были",       "был",          "была",    "быть",    "при",     "меня",
+         "тебя",    "мне",        "тебе",         "кто",     "чем",     "кем",     "чтобы",
+         "просто",  "время",      "хорошо",       "сегодня", "завтра",  "вчера",   "человек",
+         "люди",    "слово",      "слова",        "работа",  "город",   "дом",     "страна",
+         "жизнь",   "год"},
+        // ru_common
+        {"как", "мы", "вы", "он", "наш", "ваш", "мир", "так", "или"},
+        // uk_strong
+        {"привіт",   "як",     "це",    "українська", "мова",   "та",    "що",     "від",
+         "але",      "або",    "чи",    "він",        "вона",   "вони",  "всі",    "тільки",
+         "дуже",     "дякую",  "будь",  "ласка",      "добрий", "ранок", "світ",   "переклад",
+         "бути",     "є",      "буде",  "якщо",       "коли",   "де",    "тому",   "потрібно",
+         "зараз",    "його",   "її",    "їх",         "цей",    "ця",    "ці",     "який",
+         "яка",      "які",    "вже",   "ще",         "також",  "ні",    "між",    "після",
+         "справи",   "твої",   "мене",  "тебе",       "мені",   "тобі",  "щоб",    "добре",
+         "сьогодні", "завтра", "вчора", "людина",     "люди",   "місто", "країна", "життя",
+         "рік"},
+        // uk_common
+        {"ми", "ви", "для", "про", "день", "все", "так", "тут", "можна", "через", "перед"},
+        // other_cyrillic (Bulgarian, Serbian, Macedonian, Belarusian)
+        {"това",   "съм",    "български",  "здравей", "здравейте",  "какво",  "защо",   "когато",
+         "къде",   "където", "много",      "добър",   "благодаря",  "моля",   "превод", "език",
+         "които",  "която",  "който",      "него",    "нея",        "тях",    "ние",    "вие",
+         "той",    "тя",     "те",         "има",     "няма",       "може",   "трябва", "също",
+         "още",    "вече",   "само",       "тук",     "сега",       "през",   "срещу",  "защото",
+         "ако",    "че",     "е",          "са",      "беше",       "бяха",   "ще",     "със",
+         "във",    "здраво", "ово",        "српски",  "македонски", "језик",  "јазик",  "је",
+         "су",     "сам",    "си",         "смо",     "сте",        "није",   "нису",   "данас",
+         "хвала",  "молим",  "добар",      "дан",     "добро",      "јутро",  "зашто",  "када",
+         "који",   "која",   "које",       "овај",    "ова",        "тако",   "веома",  "овде",
+         "сада",   "треба",  "бити",       "нема",    "јер",        "али",    "тоа",    "дека",
+         "што",    "како",   "прывітанне", "гэта",    "беларуская", "дзякуй", "калі",   "добра",
+         "вельмі", "толькі", "цяпер",      "таму",    "альбо",      "які",    "якая",   "якія",
+         "яго",    "яе",     "гэты",       "гэтая",   "гэтыя",      "будзе",  "трэба",  "ёсць",
+         "справы"},
+        // ar_words (Arabic)
+        {"مرحبا",   "أهلا",   "اهلا", "شكرا",  "السلام",  "عليكم",   "صباح",  "مساء", "الخير",
+         "بالعالم", "العالم", "عربي", "عربية", "العربية", "الترجمة", "ترجمة", "هذا",  "هذه",
+         "هؤلاء",   "ذلك",    "تلك",  "الذي",  "التي",    "الذين",   "في",    "على",  "إلى",
+         "الى",     "عن",     "مع",   "أن",    "إن",      "لا",      "ما",    "لم",   "لن",
+         "قد",      "كان",    "كانت", "يكون",  "تكون",    "ليس",     "هو",    "هي",   "هم",
+         "نحن",     "أنت",    "أنتم", "أنا",   "انا",     "كيف",     "أين",   "متى",  "لماذا",
+         "ماذا",    "هل",     "نعم",  "لكن",   "أو",      "ثم",      "حتى",   "عند",  "بين",
+         "بعد",     "قبل",    "كل",   "بعض",   "جدا",     "كثير",    "هنا",   "الآن", "اليوم",
+         "جديد",    "جيد",    "نص",   "لغة"},
+        // other_arabic (Persian, Urdu)
+        {"است",  "هست",   "هستم",  "هستید", "هستند", "بود",   "شد",    "شود",   "این",   "آن",
+         "برای", "شما",   "خیلی",  "خوب",   "بسیار", "چطور",  "کجا",   "چرا",   "خدا",   "ممنون",
+         "لطفا", "فارسی", "ایران", "تهران", "در",    "از",    "به",    "که",    "با",    "را",
+         "می",   "نمی",   "هم",    "یا",    "اما",   "ولی",   "اگر",   "چون",   "مثل",   "روی",
+         "زیر",  "پیش",   "پس",    "دیگر",  "همه",   "هیچ",   "اینجا", "آنجا",  "امروز", "فردا",
+         "خانه", "مردم",  "زبان",  "ترجمه", "براي",  "فارسي", "خوبي",  "ہے",    "ہیں",   "تھا",
+         "تھی",  "تھے",   "اور",   "میں",   "آپ",    "تم",    "ہم",    "وہ",    "یہ",    "کے",
+         "کی",   "کا",    "کو",    "سے",    "پر",    "نے",    "بھی",   "تو",    "ہی",    "نہیں",
+         "کیا",  "کیوں",  "کیسے",  "کہاں",  "کب",    "بہت",   "اچھا",  "شکریہ", "اردو",  "پاکستان",
+         "دنیا", "ترجمہ", "کرنا",  "کرتے",  "ہوتا",  "رہا",   "گیا"},
+        // hi_words (Hindi)
+        {"है",      "हैं",     "हूँ",     "हूं",    "था",    "थी",    "थे",   "का",  "की",   "के",
+         "में",      "से",     "पर",    "ने",    "और",    "लेकिन",  "यह",  "वह",  "ये",    "वे",
+         "मैं",      "तुम",    "आप",    "क्या",  "क्यों",   "कैसे",    "कहाँ", "कब",  "नहीं",  "भी",
+         "करना",   "करते",   "करता",  "करती", "होता",  "होती",  "होते", "रहा", "रही",  "रहे",
+         "गया",    "गई",    "गए",    "इस",   "उस",    "लिए",   "साथ", "बहुत", "अच्छा", "धन्यवाद",
+         "हिंदी",   "हिन्दी", "दुनिया", "कृपया", "अनुवाद", "मेरा",   "मेरी", "मेरे",  "आपका", "आपकी",
+         "तुम्हारा", "हमें",    "मुझे",    "तुम्हें",  "उनका",  "हमारा", "यहाँ", "वहाँ"},
+        // other_devanagari (Marathi, Nepali, Sanskrit)
+        {"आहे",    "आहेत",   "आहोत",    "तुम्ही",   "मी",     "आम्ही",    "आणि",   "पण",    "नाही",
+         "नाहीत", "कसे",    "कसा",     "कशी",    "काय",    "कुठे",      "केव्हा",  "हा",    "हे",
+         "ती",    "ते",     "त्या",     "माझे",    "माझा",   "माझी",    "तुमचे",   "आमचे",   "नमस्कार",
+         "मराठी", "मजकूर",  "भाषेतील",  "आभार",   "झाले",    "करतो",    "करा",   "येथे",    "तिथे",
+         "खूप",    "छान",   "साठी",    "मध्ये",    "पासून",   "वर",      "पर्यंत",  "छ",     "छन्",
+         "छु",     "छौ",    "छौं",      "छैन",     "छैनन्",    "हो",      "हुन्",    "यो",    "त्यो",
+         "यी",    "तपाईं",  "तपाईंलाई", "तपाईंको", "म",      "हामी",    "तिमी",  "उनी",   "र",
+         "तर",    "पनि",   "मा",      "ले",      "बाट",    "लागि",    "सँग",    "कस्तो",  "कति",
+         "किन",   "कहिले",  "नेपाली",   "नेपाल",   "धन्यबाद", "गर्न",     "गर्नु",   "गर्छ",   "गर्छन्",
+         "भयो",   "भए",    "थियो",    "थिए",    "भने",     "अनि",     "राम्रो", "धेरै",    "मेरो",
+         "हाम्रो", "तपाईँ",  "अहम्",     "अहं",     "अस्ति",   "सन्ति",    "भवति",  "भवन्ति", "गच्छति",
+         "पठति",  "पठामि", "तथा",     "एव",     "इति",    "च",       "तु",     "न",     "सः",
+         "सा",    "तत्",    "एतत्",     "इदम्",    "किम्",    "कुत्र",     "कदा",   "कथम्",   "संस्कृतम्",
+         "संस्कृतं",  "संस्कृत",  "सत्यमेव",   "जयते",    "नमः",    "धन्यवादः", "अद्य",   "अत्र",   "तत्र",
+         "सर्वम्",  "यदा",   "तदा",     "यदि",    "तर्हि"},
+    };
+    return kLexicons;
+}
+
 }  // namespace
 
 Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
@@ -227,12 +384,18 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
 
     std::size_t latin_count = 0;
     std::size_t cyrillic_count = 0;
-    std::size_t uk_specific = 0;
-    std::size_t ru_specific = 0;
+    std::size_t uk_exclusive = 0;
+    std::size_t cyrillic_i = 0;
+    std::size_t cyrillic_ru_be = 0;
+    std::size_t cyrillic_other_specific = 0;
     std::size_t greek_count = 0;
     std::size_t arabic_count = 0;
+    std::size_t arabic_ta_marbuta = 0;
+    std::size_t arabic_hamza_alef = 0;
+    std::size_t arabic_other_specific = 0;
     std::size_t hebrew_count = 0;
     std::size_t devanagari_count = 0;
+    std::size_t devanagari_other_specific = 0;
     std::size_t thai_count = 0;
     std::size_t hangul_count = 0;
     std::size_t kana_count = 0;
@@ -240,13 +403,25 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
 
     std::unordered_map<std::string_view, double> scores;
     std::vector<std::string> latin_words;
-    std::string current_word;
+    std::string current_latin_word;
+    std::vector<std::string> cyrillic_words;
+    std::string current_cyrillic_word;
+    std::vector<std::string> arabic_words;
+    std::string current_arabic_word;
+    std::vector<std::string> devanagari_words;
+    std::string current_devanagari_word;
 
-    auto flush_word = [&]() {
-        if (!current_word.empty()) {
-            latin_words.push_back(std::move(current_word));
-            current_word.clear();
+    auto flush_word = [](std::string& cur, std::vector<std::string>& out) {
+        if (!cur.empty()) {
+            out.push_back(std::move(cur));
+            cur.clear();
         }
+    };
+    auto flush_all_words = [&]() {
+        flush_word(current_latin_word, latin_words);
+        flush_word(current_cyrillic_word, cyrillic_words);
+        flush_word(current_arabic_word, arabic_words);
+        flush_word(current_devanagari_word, devanagari_words);
     };
 
     constexpr std::size_t kMaxSampleBytes = 32 * 1024;
@@ -259,14 +434,17 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         // Spanish inverted punctuation is a strong signal even outside letters.
         if (cp == 0x00BF || cp == 0x00A1) {  // ¿ ¡
             scores["es"] += 5.0;
-            flush_word();
+            flush_all_words();
             continue;
         }
 
         if (is_latin_letter(cp)) {
+            flush_word(current_cyrillic_word, cyrillic_words);
+            flush_word(current_arabic_word, arabic_words);
+            flush_word(current_devanagari_word, devanagari_words);
             ++latin_count;
             const std::uint32_t low = to_lower_latin(cp);
-            append_utf8(current_word, low);
+            append_utf8(current_latin_word, low);
 
             // Diacritic weights
             switch (low) {
@@ -353,7 +531,58 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             continue;
         }
 
-        flush_word();
+        flush_word(current_latin_word, latin_words);
+
+        if (cp >= 0x0400 && cp <= 0x04FF) {
+            flush_word(current_arabic_word, arabic_words);
+            flush_word(current_devanagari_word, devanagari_words);
+            ++cyrillic_count;
+            const std::uint32_t low = to_lower_cyrillic(cp);
+            append_utf8(current_cyrillic_word, low);
+            if (low == 0x0454 || low == 0x0457 || low == 0x0491) {
+                ++uk_exclusive;
+            } else if (low == 0x0456) {
+                ++cyrillic_i;
+            } else if (low == 0x044B || low == 0x044D || low == 0x0451) {
+                ++cyrillic_ru_be;
+            } else if (is_cyrillic_other_specific(low)) {
+                ++cyrillic_other_specific;
+            }
+            continue;
+        }
+
+        if (is_arabic_diacritic_or_tatweel(cp)) {
+            continue;
+        }
+        if (is_arabic_standard_letter(cp) || is_arabic_extended_letter(cp)) {
+            flush_word(current_cyrillic_word, cyrillic_words);
+            flush_word(current_devanagari_word, devanagari_words);
+            ++arabic_count;
+            append_utf8(current_arabic_word, cp);
+            if (is_arabic_extended_letter(cp)) {
+                ++arabic_other_specific;
+            } else if (cp == 0x0629) {
+                ++arabic_ta_marbuta;
+            } else if (cp == 0x0623 || cp == 0x0625) {
+                ++arabic_hamza_alef;
+            }
+            continue;
+        }
+
+        if (cp >= 0x0900 && cp <= 0x097F && !(cp >= 0x0964 && cp <= 0x0970)) {
+            flush_word(current_cyrillic_word, cyrillic_words);
+            flush_word(current_arabic_word, arabic_words);
+            ++devanagari_count;
+            append_utf8(current_devanagari_word, cp);
+            if (is_devanagari_non_hindi_specific(cp)) {
+                ++devanagari_other_specific;
+            }
+            continue;
+        }
+
+        flush_word(current_cyrillic_word, cyrillic_words);
+        flush_word(current_arabic_word, arabic_words);
+        flush_word(current_devanagari_word, devanagari_words);
 
         if ((cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF) ||
             (cp >= 0x3130 && cp <= 0x318F)) {
@@ -362,28 +591,15 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             ++kana_count;
         } else if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF)) {
             ++han_count;
-        } else if (cp >= 0x0400 && cp <= 0x04FF) {
-            ++cyrillic_count;
-            if (cp == 0x0454 || cp == 0x0404 || cp == 0x0456 || cp == 0x0406 || cp == 0x0457 ||
-                cp == 0x0407 || cp == 0x0491 || cp == 0x0490) {
-                ++uk_specific;
-            } else if (cp == 0x044B || cp == 0x042B || cp == 0x044A || cp == 0x042A ||
-                       cp == 0x044D || cp == 0x042D || cp == 0x0451 || cp == 0x0401) {
-                ++ru_specific;
-            }
         } else if (cp >= 0x0370 && cp <= 0x03FF) {
             ++greek_count;
-        } else if (cp >= 0x0600 && cp <= 0x06FF) {
-            ++arabic_count;
         } else if (cp >= 0x0590 && cp <= 0x05FF) {
             ++hebrew_count;
-        } else if (cp >= 0x0900 && cp <= 0x097F) {
-            ++devanagari_count;
         } else if (cp >= 0x0E00 && cp <= 0x0E7F) {
             ++thai_count;
         }
     }
-    flush_word();
+    flush_all_words();
 
     const std::size_t total_letters = latin_count + cyrillic_count + greek_count + arabic_count +
                                       hebrew_count + devanagari_count + thai_count + hangul_count +
@@ -391,6 +607,11 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     if (total_letters == 0) {
         return LanguageDetectionResult{"und", 0.0f, false, {}};
     }
+
+    // Tracks probability mass for unsupported languages sharing Cyrillic, Arabic, or Devanagari
+    // scripts so script presence alone never inflates confidence to 1.0.
+    double unattributed_score = 0.0;
+    const auto& shared_lex = shared_script_lexicons();
 
     // Score non-Latin scripts
     if (hangul_count > 0) {
@@ -411,31 +632,105 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         scores["zh"] += static_cast<double>(han_count) * 3.0;
     }
     if (cyrillic_count > 0) {
-        const double cyr = static_cast<double>(cyrillic_count);
-        if (uk_specific > 0 && ru_specific == 0) {
-            scores["uk"] += cyr * 3.0 + static_cast<double>(uk_specific) * 4.0;
-            scores["ru"] += cyr * 0.3;
-        } else if (uk_specific > ru_specific) {
-            scores["uk"] += cyr * 2.5 + static_cast<double>(uk_specific) * 3.0;
-            scores["ru"] += cyr * 0.8 + static_cast<double>(ru_specific) * 2.0;
-        } else {
-            scores["ru"] += cyr * 3.0 + static_cast<double>(ru_specific) * 3.0;
-            if (uk_specific > 0) {
-                scores["uk"] += cyr * 0.8 + static_cast<double>(uk_specific) * 2.0;
+        std::size_t ru_hard_sign = 0;
+        std::size_t other_hard_sign = 0;
+        double ru_evidence = 0.0;
+        double uk_evidence = 0.0;
+        double other_cyr_evidence = static_cast<double>(cyrillic_other_specific) * 7.0;
+
+        for (const auto& word : cyrillic_words) {
+            std::size_t wpos = 0;
+            while (wpos < word.size()) {
+                const std::uint32_t wcp = next_codepoint(word, wpos);
+                if (wcp == 0x044A) {  // ъ
+                    if (wpos < word.size()) {
+                        std::size_t peek = wpos;
+                        const std::uint32_t next_cp = next_codepoint(word, peek);
+                        if (next_cp == 0x0435 || next_cp == 0x0451 || next_cp == 0x044E ||
+                            next_cp == 0x044F) {
+                            ++ru_hard_sign;
+                        } else {
+                            ++other_hard_sign;
+                        }
+                    } else {
+                        ++other_hard_sign;
+                    }
+                }
+            }
+            if (shared_lex.ru_strong.contains(word)) {
+                ru_evidence += 5.0;
+            } else if (shared_lex.ru_common.contains(word)) {
+                ru_evidence += 2.0;
+            }
+            if (shared_lex.uk_strong.contains(word)) {
+                uk_evidence += 5.0;
+            } else if (shared_lex.uk_common.contains(word)) {
+                uk_evidence += 2.0;
+            }
+            if (shared_lex.other_cyrillic.contains(word)) {
+                other_cyr_evidence += 5.5;
             }
         }
+        other_cyr_evidence += static_cast<double>(other_hard_sign) * 5.0;
+
+        const bool has_other_cyr_script = (cyrillic_other_specific > 0) || (other_hard_sign > 0);
+        const bool mixed_belarusian_signature =
+            !has_other_cyr_script && uk_exclusive == 0 && cyrillic_i > 0 && cyrillic_ru_be > 0;
+        if (!has_other_cyr_script && !mixed_belarusian_signature) {
+            ru_evidence += static_cast<double>(cyrillic_ru_be + ru_hard_sign) * 3.5;
+            uk_evidence +=
+                static_cast<double>(uk_exclusive) * 4.5 + static_cast<double>(cyrillic_i) * 3.0;
+        } else if (mixed_belarusian_signature) {
+            other_cyr_evidence += static_cast<double>(cyrillic_i + cyrillic_ru_be) * 3.5;
+        } else {
+            uk_evidence += static_cast<double>(uk_exclusive) * 4.5;
+        }
+
+        const double cyr = static_cast<double>(cyrillic_count);
+        scores["ru"] += cyr * 0.35 + ru_evidence;
+        scores["uk"] += cyr * 0.20 + uk_evidence;
+        unattributed_score += cyr * 0.45 + other_cyr_evidence;
     }
     if (greek_count > 0) {
         scores["el"] += static_cast<double>(greek_count) * 3.0;
     }
     if (arabic_count > 0) {
-        scores["ar"] += static_cast<double>(arabic_count) * 3.0;
+        double ar_evidence = static_cast<double>(arabic_ta_marbuta) * 3.5;
+        if (arabic_other_specific == 0) {
+            ar_evidence += static_cast<double>(arabic_hamza_alef) * 1.5;
+        }
+        double other_ar_evidence = static_cast<double>(arabic_other_specific) * 7.0;
+        for (const auto& word : arabic_words) {
+            if (shared_lex.ar_words.contains(word)) {
+                ar_evidence += 5.0;
+            } else if (arabic_other_specific == 0 && has_arabic_definite_prefix(word)) {
+                ar_evidence += 2.5;
+            }
+            if (shared_lex.other_arabic.contains(word)) {
+                other_ar_evidence += 5.5;
+            }
+        }
+        const double ar = static_cast<double>(arabic_count);
+        scores["ar"] += ar * 0.40 + ar_evidence;
+        unattributed_score += ar * 0.60 + other_ar_evidence;
     }
     if (hebrew_count > 0) {
         scores["he"] += static_cast<double>(hebrew_count) * 3.0;
     }
     if (devanagari_count > 0) {
-        scores["hi"] += static_cast<double>(devanagari_count) * 3.0;
+        double hi_evidence = 0.0;
+        double other_dev_evidence = static_cast<double>(devanagari_other_specific) * 7.0;
+        for (const auto& word : devanagari_words) {
+            if (shared_lex.hi_words.contains(word)) {
+                hi_evidence += 5.0;
+            }
+            if (shared_lex.other_devanagari.contains(word)) {
+                other_dev_evidence += 5.5;
+            }
+        }
+        const double dev = static_cast<double>(devanagari_count);
+        scores["hi"] += dev * 0.40 + hi_evidence;
+        unattributed_score += dev * 0.60 + other_dev_evidence;
     }
     if (thai_count > 0) {
         scores["th"] += static_cast<double>(thai_count) * 3.0;
@@ -460,10 +755,10 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         }
     }
 
-    // Compute total_score across all detected base languages BEFORE filtering by
-    // allowed_languages. This prevents both overconfidence (1.0 on disallowed languages)
-    // and confidence collapse when multiple regional variants (e.g. en-US, en-GB) share a base.
-    double total_score = 0.0;
+    // Compute total_score across all detected base languages plus unattributed shared-script mass
+    // BEFORE filtering by allowed_languages so disallowed or unsupported languages cannot inflate
+    // confidence to 1.0.
+    double total_score = unattributed_score;
     for (const auto& [lang, score] : scores) {
         if (score > 0.0) {
             total_score += score;
@@ -473,34 +768,50 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         return LanguageDetectionResult{"und", 0.0f, false, {}};
     }
 
-    // Filter against allowed_languages if specified
-    std::vector<std::pair<LanguageTag, double>> ranked;
+    struct RankedEntry {
+        LanguageTag tag;
+        double score = 0.0;
+        double base_score = 0.0;
+    };
+
+    // Filter against allowed_languages if specified, normalizing shared-base regional variants so
+    // their combined confidence stays <= 1.0 and regional ties are detected cleanly.
+    std::vector<RankedEntry> ranked;
     if (!allowed_normalized.empty()) {
+        std::vector<LanguageTag> allowed_unique;
+        allowed_unique.reserve(allowed_normalized.size());
         std::unordered_set<std::string> emitted_tags;
+        std::unordered_map<std::string, std::size_t> base_counts;
         for (const auto& allowed : allowed_normalized) {
-            if (!emitted_tags.insert(allowed).second) {
-                continue;
+            if (emitted_tags.insert(allowed).second) {
+                ++base_counts[std::string(base_language_subtag(allowed))];
+                allowed_unique.push_back(allowed);
             }
-            double score = 0.0;
+        }
+        for (const auto& allowed : allowed_unique) {
+            double base_score = 0.0;
+            const std::string_view base = base_language_subtag(allowed);
             const auto exact_it = scores.find(allowed);
             if (exact_it != scores.end()) {
-                score = exact_it->second;
+                base_score = exact_it->second;
             } else {
-                const std::string_view base = base_language_subtag(allowed);
                 const auto base_it = scores.find(base);
                 if (base_it != scores.end()) {
-                    score = base_it->second;
+                    base_score = base_it->second;
                 }
             }
-            if (score > 0.0) {
-                ranked.emplace_back(allowed, score);
+            if (base_score > 0.0) {
+                const std::size_t group_count = base_counts[std::string(base)];
+                const double split_score =
+                    base_score / static_cast<double>(std::max<std::size_t>(1, group_count));
+                ranked.push_back(RankedEntry{allowed, split_score, base_score});
             }
         }
     } else {
         ranked.reserve(scores.size());
         for (const auto& [lang, score] : scores) {
             if (score > 0.0) {
-                ranked.emplace_back(std::string(lang), score);
+                ranked.push_back(RankedEntry{std::string(lang), score, score});
             }
         }
     }
@@ -511,35 +822,39 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
 
     if (!allowed_normalized.empty()) {
         std::stable_sort(ranked.begin(), ranked.end(),
-                         [](const auto& a, const auto& b) { return a.second > b.second; });
+                         [](const auto& a, const auto& b) { return a.score > b.score; });
     } else {
         std::sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) {
-            if (a.second != b.second) {
-                return a.second > b.second;
+            if (a.score != b.score) {
+                return a.score > b.score;
             }
-            return a.first < b.first;
+            return a.tag < b.tag;
         });
     }
 
-    // Dampen confidence on very weak Latin evidence (e.g. a single ambiguous token).
-    const double top_score = ranked.front().second;
+    // Dampen confidence on very weak Latin evidence (e.g. a single ambiguous token) using the
+    // pre-split base score so listing regional variants does not double-penalize evidence scaling.
+    const double top_base_score = ranked.front().base_score;
     const bool non_latin_dominant = (total_letters - latin_count) > latin_count;
     const double evidence_scale = non_latin_dominant
                                       ? std::min(1.0, static_cast<double>(total_letters) / 2.0)
-                                      : std::min(1.0, top_score / 4.0);
+                                      : std::min(1.0, top_base_score / 4.0);
+
+    constexpr double kTieEpsilon = 1e-9;
+    const bool top_is_tied =
+        ranked.size() >= 2 && (ranked[0].score - ranked[1].score) <= kTieEpsilon;
 
     std::vector<LanguageDetectionCandidate> candidates;
     const std::size_t limit = std::min(options.max_candidates, ranked.size());
     candidates.reserve(limit);
     for (std::size_t idx = 0; idx < limit; ++idx) {
-        double conf = (ranked[idx].second / total_score) * evidence_scale;
+        double conf = (ranked[idx].score / total_score) * evidence_scale;
         conf = std::clamp(conf, 0.0, 1.0);
-        candidates.push_back(
-            LanguageDetectionCandidate{ranked[idx].first, static_cast<float>(conf)});
+        candidates.push_back(LanguageDetectionCandidate{ranked[idx].tag, static_cast<float>(conf)});
     }
 
     const LanguageDetectionCandidate& best = candidates.front();
-    const bool reliable = best.confidence >= options.min_confidence;
+    const bool reliable = !top_is_tied && (best.confidence >= options.min_confidence);
     return LanguageDetectionResult{
         best.language,
         best.confidence,
