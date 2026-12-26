@@ -1,0 +1,6 @@
+[model.bad]
+engine = bergamot
+version = 1
+pairs = en->pl
+model = ../secret.bin
+v

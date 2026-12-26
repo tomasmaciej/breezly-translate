@@ -6,6 +6,7 @@ include(CMakePackageConfigHelpers)
 
 option(BREEZLY_ENABLE_SANITIZERS "Enable ASan and UBSan (GCC/Clang)" OFF)
 option(BREEZLY_ENABLE_TSAN "Enable ThreadSanitizer (GCC/Clang)" OFF)
+option(BREEZLY_BUILD_FUZZERS "Build libFuzzer targets (requires Clang)" OFF)
 option(BREEZLY_BUILD_C_API "Build C ABI bindings" ON)
 option(BREEZLY_BUILD_SHARED "Build shared C11 ABI library (Breezly::CShared)" OFF)
 option(BREEZLY_INSTALL "Generate install rules, CMake config, and pkg-config files" ${PROJECT_IS_TOP_LEVEL})
@@ -88,6 +89,19 @@ if(BREEZLY_ENABLE_TSAN)
         target_link_options(breezly PUBLIC "$<BUILD_INTERFACE:-fsanitize=thread>")
     else()
         message(FATAL_ERROR "TSan option requires GCC or Clang with GNU-style flags")
+    endif()
+endif()
+
+if(BREEZLY_BUILD_FUZZERS)
+    if(BREEZLY_ENABLE_TSAN)
+        message(FATAL_ERROR "BREEZLY_BUILD_FUZZERS and BREEZLY_ENABLE_TSAN cannot be enabled together")
+    endif()
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)
+        target_compile_options(breezly PUBLIC
+            "$<BUILD_INTERFACE:-fsanitize=fuzzer-no-link;-fno-omit-frame-pointer>")
+        target_link_options(breezly PUBLIC "$<BUILD_INTERFACE:-fsanitize=fuzzer-no-link>")
+    else()
+        message(FATAL_ERROR "BREEZLY_BUILD_FUZZERS requires Clang with libFuzzer support")
     endif()
 endif()
 
@@ -423,6 +437,28 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
 endif()
 
 
+if(BREEZLY_BUILD_FUZZERS)
+    set(_breezly_core_fuzz_targets
+        fuzz_utf8
+        fuzz_placeholder_protector
+        fuzz_glossary
+        fuzz_sentence_buffer
+        fuzz_language_detector)
+    foreach(_fuzz_target IN LISTS _breezly_core_fuzz_targets)
+        add_executable(${_fuzz_target} fuzz/${_fuzz_target}.cpp)
+        target_link_libraries(${_fuzz_target} PRIVATE Breezly::Core)
+        target_link_options(${_fuzz_target} PRIVATE -fsanitize=fuzzer)
+        breezly_warnings(${_fuzz_target})
+    endforeach()
+
+    if(TARGET Breezly::EngineCommon)
+        add_executable(fuzz_model_manifest fuzz/fuzz_model_manifest.cpp)
+        target_link_libraries(fuzz_model_manifest PRIVATE Breezly::EngineCommon)
+        target_link_options(fuzz_model_manifest PRIVATE -fsanitize=fuzzer)
+        breezly_warnings(fuzz_model_manifest)
+    endif()
+endif()
+
 if(BREEZLY_BUILD_BENCHMARKS)
     if(NOT BREEZLY_BUILD_C_API)
         message(FATAL_ERROR "BREEZLY_BUILD_BENCHMARKS requires BREEZLY_BUILD_C_API=ON")
@@ -606,7 +642,8 @@ if(PROJECT_IS_TOP_LEVEL)
         "${PROJECT_SOURCE_DIR}/benchmarks/*.hpp" "${PROJECT_SOURCE_DIR}/benchmarks/*.cpp"
         "${PROJECT_SOURCE_DIR}/examples/*.hpp" "${PROJECT_SOURCE_DIR}/examples/*.cpp"
         "${PROJECT_SOURCE_DIR}/tests/*.hpp" "${PROJECT_SOURCE_DIR}/tests/*.h"
-        "${PROJECT_SOURCE_DIR}/tests/*.cpp" "${PROJECT_SOURCE_DIR}/tests/*.c")
+        "${PROJECT_SOURCE_DIR}/tests/*.cpp" "${PROJECT_SOURCE_DIR}/tests/*.c"
+        "${PROJECT_SOURCE_DIR}/fuzz/*.hpp" "${PROJECT_SOURCE_DIR}/fuzz/*.cpp")
     if(CLANG_FORMAT_EXECUTABLE)
         add_custom_target(format
             COMMAND "${CLANG_FORMAT_EXECUTABLE}" --style=file -i ${BREEZLY_FORMAT_FILES}

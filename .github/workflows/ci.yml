@@ -38,6 +38,30 @@ jobs:
           cmake -B build/format -G Ninja -DBUILD_TESTING=OFF
           cmake --build build/format --target format-check
 
+  fuzz:
+    name: Linux (Clang libFuzzer + ASan/UBSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang ninja-build
+
+      - name: Configure & build fuzz targets
+        run: |
+          cmake --preset fuzz
+          cmake --build --preset fuzz --parallel
+
+      - name: Run regression corpus & short fuzz smoke pass
+        run: |
+          for target in utf8 model_manifest placeholder_protector glossary sentence_buffer language_detector; do
+            echo "==> Fuzzing ${target}"
+            ./build/fuzz/fuzz_${target} "fuzz/corpus/${target}" \
+              -runs=2000 -max_total_time=10 -print_final_stats=1
+          done
+
   linux:
     name: Linux (${{ matrix.label }})
     runs-on: ubuntu-24.04
