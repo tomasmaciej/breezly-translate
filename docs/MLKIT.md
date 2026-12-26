@@ -76,7 +76,10 @@ to `proguard-rules.pro`:
     public boolean supportsLanguage(java.lang.String);
     public int modelStatus(java.lang.String, java.lang.String);
     public int ensureDownloaded(java.lang.String, java.lang.String, boolean);
+    public int ensureDownloadedCancellable(long, java.lang.String, java.lang.String, boolean);
     public byte[] translateUtf8(java.lang.String, java.lang.String, byte[]);
+    public byte[] translateUtf8Cancellable(long, java.lang.String, java.lang.String, byte[]);
+    public void cancelOperation(long);
     public void close();
 }
 ```
@@ -87,6 +90,10 @@ to `proguard-rules.pro`:
   `NewStringUTF` / `GetStringUTFChars` (which use Modified UTF-8 and corrupt 4-byte emoji/CJK).
 - **Low-overhead thread attach/detach:** Native C++ worker threads attach once via a `thread_local`
   guard and detach automatically when the thread exits, avoiding per-call ART attach/detach overhead.
+- **Cooperative `std::stop_token` cancellation:** `ensureDownloadedCancellable` and
+  `translateUtf8Cancellable` register a per-operation latch unblocked immediately by
+  `cancelOperation(opId)` when C++ requests cancellation, while keeping `Translator` references and
+  download counters pinned until the underlying ML Kit `Task` completes.
 - **Deletion vs. in-flight safety:** `deleteDownloadedLanguage()` refuses to delete a language
   model while any download or translation using that language is in flight.
 - **Strict script handling:** Both mobile bridges map `zh-Hans` to ML Kit's Simplified Chinese
@@ -95,8 +102,8 @@ to `proguard-rules.pro`:
   every JNI call checks and clears pending Java exceptions cleanly.
 - **Safe LRU eviction under concurrency:** Cached ML Kit `Translator` clients are reference-counted
   while in flight, so LRU eviction or `close()` never terminates an active translation call.
-- **Main-thread ANR guard:** Blocking `Tasks.await()` calls refuse to run on the Android main
-  looper and return an error instead of deadlocking the UI.
+- **Main-thread ANR guard:** Blocking `Tasks.await()` / latch waits refuse to run on the Android
+  main looper and return an error instead of deadlocking the UI.
 
 ---
 
@@ -150,6 +157,10 @@ if (bridge_res) {
 - **Main-thread deadlock guard:** ML Kit iOS executes completion blocks on the main queue. Calling
   blocking `translate` or `ensure_downloaded` on `[NSThread isMainThread]` fails fast with an error
   instead of deadlocking the semaphore wait.
+- **Cooperative `std::stop_token` cancellation:** `ensure_downloaded_cancellable` and
+  `translate_cancellable` wake `dispatch_semaphore_wait` immediately when `std::stop_token` fires,
+  returning `cancelled` without racing against in-flight completion state while the GCD completion
+  block safely releases `DownloadTracker` in the background.
 - **Timeout, ARC & exception safety:** Completion blocks strongly retain `MLKTranslator`, wrap
   Objective-C/C++ work in `try/catch` + `@try/@catch` before signaling the semaphore, decrement
   `active_downloads` only when the callback completes, and release evicted LRU translators outside

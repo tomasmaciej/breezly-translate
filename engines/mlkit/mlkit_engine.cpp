@@ -12,6 +12,62 @@ bool is_ascii_alpha(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
+struct StopCallbackEntry {
+    using CallbackFn = void (*)(void*);
+
+    struct Invoker {
+        CallbackFn fn = nullptr;
+        void* arg = nullptr;
+
+        void operator()() const noexcept {
+            if (fn) {
+                fn(arg);
+            }
+        }
+    };
+
+    std::stop_callback<Invoker> callback;
+
+    StopCallbackEntry(std::stop_token tok, CallbackFn fn, void* arg)
+        : callback(std::move(tok), Invoker{fn, arg}) {}
+};
+
+struct StopTokenCancelCtx {
+    std::stop_token stop;
+};
+
+bool stop_ctx_is_cancelled(void* ctx) {
+    return ctx != nullptr && static_cast<StopTokenCancelCtx*>(ctx)->stop.stop_requested();
+}
+
+void* stop_ctx_register(void* ctx, void (*on_cancel)(void*), void* arg) {
+    if (!ctx || !on_cancel) {
+        return nullptr;
+    }
+    auto* sc = static_cast<StopTokenCancelCtx*>(ctx);
+    if (!sc->stop.stop_possible()) {
+        return nullptr;
+    }
+    auto* entry = new (std::nothrow) StopCallbackEntry(sc->stop, on_cancel, arg);
+    if (!entry && sc->stop.stop_requested()) {
+        on_cancel(arg);
+    }
+    return entry;
+}
+
+void stop_ctx_unregister(void*, void* registration) {
+    delete static_cast<StopCallbackEntry*>(registration);
+}
+
+MlKitCancelToken make_cancel_token(StopTokenCancelCtx& ctx) noexcept {
+    MlKitCancelToken token{};
+    token.is_cancelled = &stop_ctx_is_cancelled;
+    token.register_callback = &stop_ctx_register;
+    token.unregister_callback = &stop_ctx_unregister;
+    token.ctx = &ctx;
+    return token;
+}
+
 struct CBridgeState {
     MlKitCBridgeVtable vtable;
 
@@ -61,20 +117,30 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
             return TranslationError{
                 TranslationErrorCode::cancelled, "Model download cancelled", {}};
         }
-        if (!state_->vtable.ensure_downloaded) {
+        if (!state_->vtable.ensure_downloaded && !state_->vtable.ensure_downloaded_cancellable) {
             return TranslationError{TranslationErrorCode::engine_unavailable,
                                     "ML Kit platform bridge does not support model downloads",
                                     {}};
         }
         const bool wifi_only = (policy == MlKitDownloadPolicy::download_on_demand_wifi_only);
-        const int rc =
-            state_->vtable.ensure_downloaded(state_->vtable.user_data, mlkit_pair.source.c_str(),
-                                             mlkit_pair.target.c_str(), wifi_only);
-        if (stop.stop_requested()) {
+        int rc = kMlKitCBridgeError;
+        if (state_->vtable.ensure_downloaded_cancellable) {
+            StopTokenCancelCtx cancel_ctx{stop};
+            MlKitCancelToken cancel_token = make_cancel_token(cancel_ctx);
+            const MlKitCancelToken* cancel_ptr = stop.stop_possible() ? &cancel_token : nullptr;
+            rc = state_->vtable.ensure_downloaded_cancellable(
+                state_->vtable.user_data, mlkit_pair.source.c_str(), mlkit_pair.target.c_str(),
+                wifi_only, cancel_ptr);
+        } else {
+            rc = state_->vtable.ensure_downloaded(state_->vtable.user_data,
+                                                  mlkit_pair.source.c_str(),
+                                                  mlkit_pair.target.c_str(), wifi_only);
+        }
+        if (rc == kMlKitCBridgeCancelled || stop.stop_requested()) {
             return TranslationError{
                 TranslationErrorCode::cancelled, "Model download cancelled", {}};
         }
-        if (rc != 0) {
+        if (rc != kMlKitCBridgeOk) {
             return TranslationError{TranslationErrorCode::model_load_failed,
                                     "ML Kit platform bridge failed to download model",
                                     {}};
@@ -95,11 +161,26 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
             capacity = kMaxCallbackOutputBytes + 1;
         }
         std::string buffer(capacity, '\0');
+
+        StopTokenCancelCtx cancel_ctx{stop};
+        MlKitCancelToken cancel_token = make_cancel_token(cancel_ctx);
+        const MlKitCancelToken* cancel_ptr = stop.stop_possible() ? &cancel_token : nullptr;
+
+        auto invoke_translate = [&](char* out_buf, std::size_t out_cap,
+                                    std::size_t* out_written) -> int {
+            if (state_->vtable.translate_cancellable) {
+                return state_->vtable.translate_cancellable(
+                    state_->vtable.user_data, mlkit_pair.source.c_str(), mlkit_pair.target.c_str(),
+                    text.data(), text.size(), out_buf, out_cap, out_written, cancel_ptr);
+            }
+            return state_->vtable.translate(state_->vtable.user_data, mlkit_pair.source.c_str(),
+                                            mlkit_pair.target.c_str(), text.data(), text.size(),
+                                            out_buf, out_cap, out_written);
+        };
+
         std::size_t written = 0;
-        int rc = state_->vtable.translate(state_->vtable.user_data, mlkit_pair.source.c_str(),
-                                          mlkit_pair.target.c_str(), text.data(), text.size(),
-                                          buffer.data(), buffer.size(), &written);
-        if (rc == -2 && written >= buffer.size()) {
+        int rc = invoke_translate(buffer.data(), buffer.size(), &written);
+        if (rc == kMlKitCBridgeBufferTooSmall && written >= buffer.size()) {
             if (stop.stop_requested()) {
                 return TranslationError{
                     TranslationErrorCode::cancelled, "Translation cancelled", {}};
@@ -112,15 +193,13 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
             }
             buffer.resize(written + 1, '\0');
             std::size_t retry_written = 0;
-            rc = state_->vtable.translate(state_->vtable.user_data, mlkit_pair.source.c_str(),
-                                          mlkit_pair.target.c_str(), text.data(), text.size(),
-                                          buffer.data(), buffer.size(), &retry_written);
+            rc = invoke_translate(buffer.data(), buffer.size(), &retry_written);
             written = retry_written;
         }
-        if (stop.stop_requested()) {
+        if (rc == kMlKitCBridgeCancelled || stop.stop_requested()) {
             return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled", {}};
         }
-        if (rc != 0) {
+        if (rc != kMlKitCBridgeOk) {
             return TranslationError{TranslationErrorCode::translation_failed,
                                     "ML Kit platform bridge translation failed",
                                     {}};
@@ -223,7 +302,8 @@ std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
 }
 
 Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(MlKitCBridgeVtable vtable) {
-    if (!vtable.supports_language || !vtable.model_status || !vtable.translate) {
+    if (!vtable.supports_language || !vtable.model_status ||
+        (!vtable.translate && !vtable.translate_cancellable)) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "ML Kit C bridge requires supports_language, model_status, and "
                                 "translate callbacks",
@@ -342,27 +422,31 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
     struct LoadGuard {
         std::mutex& m;
         std::condition_variable_any& cv;
-        bool& flag;
+        std::unordered_set<std::string>& active;
+        std::unordered_set<std::string>::iterator entry;
         ~LoadGuard() {
             {
                 std::lock_guard lk(m);
-                flag = false;
+                active.erase(entry);
             }
             cv.notify_all();
         }
     };
 
-    {
-        std::unique_lock lock(load_mutex_);
-        if (!load_cv_.wait(lock, stop, [&] { return !loading_; }) || stop.stop_requested()) {
-            return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
-                                    engine_id_};
-        }
-        loading_ = true;
-    }
-    LoadGuard guard{load_mutex_, load_cv_, loading_};
-
     try {
+        std::unordered_set<std::string>::iterator active_entry;
+        {
+            std::unique_lock lock(load_mutex_);
+            if (!load_cv_.wait(lock, stop,
+                               [&] { return !loading_models_.contains(expected_model_id); }) ||
+                stop.stop_requested()) {
+                return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                        engine_id_};
+            }
+            active_entry = loading_models_.insert(expected_model_id).first;
+        }
+        LoadGuard guard{load_mutex_, load_cv_, loading_models_, active_entry};
+
         auto status = bridge_->model_status(mlkit_pair);
         if (!status) {
             auto err = std::move(status).error();

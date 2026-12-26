@@ -26,7 +26,56 @@ constexpr int kStatusDownloaded = 0;
 constexpr int kStatusNotDownloaded = 1;
 constexpr int kStatusDownloading = 2;
 constexpr int kStatusUnavailable = 3;
-constexpr int kStatusError = -1;
+constexpr int kStatusError = kMlKitCBridgeError;
+constexpr int kStatusCancelled = kMlKitCBridgeCancelled;
+
+struct IosCancelWait {
+    dispatch_semaphore_t sem = nullptr;
+    std::atomic<bool> cancelled{false};
+};
+
+void ios_on_cancel(void* arg) {
+    auto* wait = static_cast<IosCancelWait*>(arg);
+    if (wait && !wait->cancelled.exchange(true, std::memory_order_acq_rel)) {
+        dispatch_semaphore_signal(wait->sem);
+    }
+}
+
+class IosCancelScope {
+   public:
+    IosCancelScope(dispatch_semaphore_t sem, const MlKitCancelToken* cancel) : cancel_(cancel) {
+        wait_.sem = sem;
+        if (cancel_ && cancel_->register_callback) {
+            reg_ = cancel_->register_callback(cancel_->ctx, &ios_on_cancel, &wait_);
+        }
+    }
+
+    ~IosCancelScope() {
+        unregister();
+    }
+
+    void unregister() noexcept {
+        if (cancel_ && cancel_->unregister_callback && reg_) {
+            cancel_->unregister_callback(cancel_->ctx, reg_);
+            reg_ = nullptr;
+        }
+    }
+
+    [[nodiscard]] bool is_cancelled() const noexcept {
+        if (wait_.cancelled.load(std::memory_order_acquire)) {
+            return true;
+        }
+        return cancel_ && cancel_->is_cancelled && cancel_->is_cancelled(cancel_->ctx);
+    }
+
+    IosCancelScope(const IosCancelScope&) = delete;
+    IosCancelScope& operator=(const IosCancelScope&) = delete;
+
+   private:
+    const MlKitCancelToken* cancel_ = nullptr;
+    IosCancelWait wait_{};
+    void* reg_ = nullptr;
+};
 
 std::string ns_string_to_utf8(NSString* str) {
     if (!str) {
@@ -89,7 +138,8 @@ bool is_language_downloaded(MLKTranslateLanguage lang) {
 }
 
 // Shared download counter tracker kept alive by both IosMlKitContext and in-flight GCD completion
-// blocks so a timed-out download still decrements accurately even if the bridge is destroyed.
+// blocks so a timed-out or cancelled download still decrements accurately even if the bridge is
+// destroyed.
 struct DownloadTracker {
     std::mutex mutex;
     std::unordered_map<std::string, std::size_t> active_downloads;
@@ -233,11 +283,14 @@ int ios_model_status(void* user_data, const char* source_lang, const char* targe
     }
 }
 
-int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* target_lang,
-                          bool require_wifi) {
+int ios_ensure_downloaded_impl(void* user_data, const char* source_lang, const char* target_lang,
+                               bool require_wifi, const MlKitCancelToken* cancel) {
     auto* ctx = static_cast<IosMlKitContext*>(user_data);
     if (!ctx || !source_lang || !target_lang) {
         return kStatusError;
+    }
+    if (cancel && cancel->is_cancelled && cancel->is_cancelled(cancel->ctx)) {
+        return kStatusCancelled;
     }
     @autoreleasepool {
         try {
@@ -261,6 +314,10 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
                 if (!sem) {
                     return kStatusError;
                 }
+                IosCancelScope cancel_scope(sem, cancel);
+                if (cancel_scope.is_cancelled()) {
+                    return kStatusCancelled;
+                }
 
                 struct DownloadState {
                     std::shared_ptr<DownloadTracker> tracker;
@@ -268,6 +325,7 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
                     std::string dst_key;
                     std::atomic<bool> src_armed{false};
                     std::atomic<bool> dst_armed{false};
+                    std::atomic<bool> completed{false};
                     bool succeeded = false;
 
                     void arm_src() {
@@ -323,6 +381,8 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
                                                        } catch (...) {
                                                            state->succeeded = false;
                                                        }
+                                                       state->completed.store(
+                                                           true, std::memory_order_release);
                                                        state->release_once();
                                                        dispatch_semaphore_signal(sem);
                                                      }];
@@ -331,10 +391,15 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
                     static_cast<int64_t>(ctx->config.download_timeout_seconds) * NSEC_PER_SEC;
                 const long wait_rc =
                     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeout_ns));
-                if (wait_rc != 0 || !state->succeeded) {
+                cancel_scope.unregister();
+                if (cancel_scope.is_cancelled()) {
+                    return kStatusCancelled;
+                }
+                if (wait_rc != 0 || !state->completed.load(std::memory_order_acquire) ||
+                    !state->succeeded) {
                     return kStatusError;
                 }
-                return 0;
+                return kMlKitCBridgeOk;
             } @catch (NSException*) {
                 return kStatusError;
             }
@@ -344,20 +409,34 @@ int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* 
     }
 }
 
-int ios_translate(void* user_data, const char* source_lang, const char* target_lang,
-                  const char* text, std::size_t text_len, char* out_buf, std::size_t out_cap,
-                  std::size_t* out_written) {
+int ios_ensure_downloaded(void* user_data, const char* source_lang, const char* target_lang,
+                          bool require_wifi) {
+    return ios_ensure_downloaded_impl(user_data, source_lang, target_lang, require_wifi, nullptr);
+}
+
+int ios_ensure_downloaded_cancellable(void* user_data, const char* source_lang,
+                                      const char* target_lang, bool require_wifi,
+                                      const MlKitCancelToken* cancel) {
+    return ios_ensure_downloaded_impl(user_data, source_lang, target_lang, require_wifi, cancel);
+}
+
+int ios_translate_impl(void* user_data, const char* source_lang, const char* target_lang,
+                       const char* text, std::size_t text_len, char* out_buf, std::size_t out_cap,
+                       std::size_t* out_written, const MlKitCancelToken* cancel) {
     auto* ctx = static_cast<IosMlKitContext*>(user_data);
     if (!ctx || !source_lang || !target_lang || !out_written || (text_len > 0 && !text)) {
         return kStatusError;
     }
+    if (cancel && cancel->is_cancelled && cancel->is_cancelled(cancel->ctx)) {
+        return kStatusCancelled;
+    }
     if (text_len == 0) {
         *out_written = 0;
         if (!out_buf || out_cap == 0) {
-            return -2;
+            return kMlKitCBridgeBufferTooSmall;
         }
         out_buf[0] = '\0';
-        return 0;
+        return kMlKitCBridgeOk;
     }
 
     @autoreleasepool {
@@ -384,6 +463,7 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
                 }
 
                 struct TranslateState {
+                    std::atomic<bool> completed{false};
                     bool succeeded = false;
                     std::string utf8_result;
                 };
@@ -391,6 +471,11 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
                 if (!sem) {
                     return kStatusError;
                 }
+                IosCancelScope cancel_scope(sem, cancel);
+                if (cancel_scope.is_cancelled()) {
+                    return kStatusCancelled;
+                }
+
                 auto state = std::make_shared<TranslateState>();
 
                 MLKTranslator* strong_translator = translator;
@@ -419,6 +504,7 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
                              state->succeeded = false;
                              state->utf8_result.clear();
                          }
+                         state->completed.store(true, std::memory_order_release);
                          dispatch_semaphore_signal(sem);
                        }];
 
@@ -426,20 +512,25 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
                     static_cast<int64_t>(ctx->config.translate_timeout_seconds) * NSEC_PER_SEC;
                 const long wait_rc =
                     dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, timeout_ns));
-                if (wait_rc != 0 || !state->succeeded) {
+                cancel_scope.unregister();
+                if (cancel_scope.is_cancelled()) {
+                    return kStatusCancelled;
+                }
+                if (wait_rc != 0 || !state->completed.load(std::memory_order_acquire) ||
+                    !state->succeeded) {
                     return kStatusError;
                 }
 
                 const std::size_t out_len = state->utf8_result.size();
                 *out_written = out_len;
                 if (!out_buf || out_cap <= out_len) {
-                    return -2;
+                    return kMlKitCBridgeBufferTooSmall;
                 }
                 if (out_len > 0) {
                     std::memcpy(out_buf, state->utf8_result.data(), out_len);
                 }
                 out_buf[out_len] = '\0';
-                return 0;
+                return kMlKitCBridgeOk;
             } @catch (NSException*) {
                 return kStatusError;
             }
@@ -447,6 +538,21 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
             return kStatusError;
         }
     }
+}
+
+int ios_translate(void* user_data, const char* source_lang, const char* target_lang,
+                  const char* text, std::size_t text_len, char* out_buf, std::size_t out_cap,
+                  std::size_t* out_written) {
+    return ios_translate_impl(user_data, source_lang, target_lang, text, text_len, out_buf, out_cap,
+                              out_written, nullptr);
+}
+
+int ios_translate_cancellable(void* user_data, const char* source_lang, const char* target_lang,
+                              const char* text, std::size_t text_len, char* out_buf,
+                              std::size_t out_cap, std::size_t* out_written,
+                              const MlKitCancelToken* cancel) {
+    return ios_translate_impl(user_data, source_lang, target_lang, text, text_len, out_buf, out_cap,
+                              out_written, cancel);
 }
 
 void ios_destroy(void* user_data) {
@@ -478,6 +584,8 @@ Result<MlKitCBridgeVtable> make_ios_mlkit_c_bridge_vtable(IosMlKitBridgeConfig c
         vtable.ensure_downloaded = &ios_ensure_downloaded;
         vtable.translate = &ios_translate;
         vtable.destroy_user_data = &ios_destroy;
+        vtable.ensure_downloaded_cancellable = &ios_ensure_downloaded_cancellable;
+        vtable.translate_cancellable = &ios_translate_cancellable;
         vtable.user_data = ctx.release();
         return vtable;
     } catch (const std::bad_alloc&) {
