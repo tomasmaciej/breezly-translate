@@ -1,0 +1,8 @@
+model.en-pl]
+engine = bergamoT
+version = 1.2.0
+pairs = en->pl
+model = en-pl/model.bin
+vocab =åœ = en-pl/vocab.spm
+shortlist = en-pl/lex.x_concurern=  c2y
+max_input_bytes = 4096

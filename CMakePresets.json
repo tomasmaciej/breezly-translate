@@ -41,6 +41,18 @@
       }
     },
     {
+      "name": "fuzz",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/build/fuzz",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "BREEZLY_ENABLE_SANITIZERS": "ON",
+        "BREEZLY_BUILD_FUZZERS": "ON",
+        "BUILD_TESTING": "OFF"
+      }
+    },
+    {
       "name": "benchmarks",
       "inherits": "release",
       "binaryDir": "${sourceDir}/build/benchmarks",
@@ -77,6 +89,10 @@
     {
       "name": "tsan",
       "configurePreset": "tsan"
+    },
+    {
+      "name": "fuzz",
+      "configurePreset": "fuzz"
     },
     {
       "name": "benchmarks",
