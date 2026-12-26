@@ -1054,6 +1054,255 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
     }
 }
 
+void mlkit_per_model_concurrent_loading() {
+    class GatedMlKitBridge final : public IMlKitPlatformBridge {
+       public:
+        mutable std::mutex mu;
+        std::condition_variable cv;
+        bool en_pl_in_download = false;
+        bool release_en_pl = false;
+        std::unordered_set<std::string> downloaded;
+        std::atomic<int> en_pl_downloads{0};
+        std::atomic<int> en_de_downloads{0};
+
+        bool supports_language(std::string_view code) const override {
+            return code == "en" || code == "pl" || code == "de";
+        }
+
+        Result<MlKitModelStatus> model_status(const LanguagePair& pair) const override {
+            std::lock_guard lk(mu);
+            const std::string key = pair.source + "->" + pair.target;
+            return downloaded.contains(key) ? MlKitModelStatus::downloaded
+                                            : MlKitModelStatus::not_downloaded;
+        }
+
+        Result<std::monostate> ensure_model_downloaded(const LanguagePair& pair,
+                                                       MlKitDownloadPolicy,
+                                                       std::stop_token stop) override {
+            const std::string key = pair.source + "->" + pair.target;
+            if (key == "en->pl") {
+                ++en_pl_downloads;
+                std::unique_lock lk(mu);
+                en_pl_in_download = true;
+                cv.notify_all();
+                cv.wait(lk, [&] { return release_en_pl; });
+                if (stop.stop_requested()) {
+                    return TranslationError{TranslationErrorCode::cancelled, "Cancelled",
+                                            "google_mlkit"};
+                }
+                downloaded.insert(key);
+                return std::monostate{};
+            }
+            ++en_de_downloads;
+            {
+                std::lock_guard lk(mu);
+                downloaded.insert(key);
+            }
+            return std::monostate{};
+        }
+
+        Result<std::string> translate(const LanguagePair& pair, std::string_view text,
+                                      std::stop_token) override {
+            return "[" + pair.source + "->" + pair.target + "] " + std::string(text);
+        }
+    };
+
+    auto bridge = std::make_shared<GatedMlKitBridge>();
+    MlKitEngineConfig cfg;
+    cfg.download_policy = MlKitDownloadPolicy::download_on_demand_any_network;
+    auto engine = MlKitEngine::create(bridge, cfg).value();
+
+    const auto en_pl_desc = engine->resolve_model({"en", "pl"}).value();
+    const auto en_de_desc = engine->resolve_model({"en", "de"}).value();
+
+    // Start slow en->pl load and wait until it is inside ensure_model_downloaded.
+    auto t_en_pl = std::async(std::launch::async, [&] { return engine->load_model(en_pl_desc); });
+    {
+        std::unique_lock lk(bridge->mu);
+        bridge->cv.wait(lk, [&] { return bridge->en_pl_in_download; });
+    }
+
+    // Unrelated pair (en->de) MUST NOT be blocked by en->pl's in-flight download.
+    auto t_en_de = std::async(std::launch::async, [&] { return engine->load_model(en_de_desc); });
+    CHECK(t_en_de.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    CHECK(t_en_de.get());
+    CHECK(bridge->en_de_downloads.load() == 1);
+
+    // Second caller for the SAME pair (en->pl) waits on per-model lock and honors stop_token.
+    std::stop_source cancel_waiter;
+    auto t_cancelled = std::async(std::launch::async, [&] {
+        return engine->load_model(en_pl_desc, cancel_waiter.get_token());
+    });
+    // Third caller for en->pl waits for the first download to finish and reuses the result.
+    auto t_en_pl_2 = std::async(std::launch::async, [&] { return engine->load_model(en_pl_desc); });
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    cancel_waiter.request_stop();
+    CHECK(t_cancelled.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    expect_error(t_cancelled.get(), TranslationErrorCode::cancelled);
+
+    // Release en->pl download; both active/waiting en->pl callers succeed with only 1 download.
+    {
+        std::lock_guard lk(bridge->mu);
+        bridge->release_en_pl = true;
+    }
+    bridge->cv.notify_all();
+
+    CHECK(t_en_pl.get());
+    CHECK(t_en_pl_2.get());
+    CHECK(bridge->en_pl_downloads.load() == 1);
+}
+
+struct CBridgeWaitState {
+    std::mutex* mu = nullptr;
+    std::condition_variable* cv = nullptr;
+    std::atomic<int>* hits = nullptr;
+    bool cancelled = false;
+};
+
+void on_c_bridge_wait_cancel(void* arg) {
+    auto* ws = static_cast<CBridgeWaitState*>(arg);
+    ws->hits->fetch_add(1, std::memory_order_relaxed);
+    {
+        std::lock_guard lk(*ws->mu);
+        ws->cancelled = true;
+    }
+    ws->cv->notify_all();
+}
+
+void mlkit_c_bridge_stop_token_propagation() {
+    struct CancellableCtx {
+        std::mutex mu;
+        std::condition_variable cv;
+        bool downloaded = false;
+        bool block_download = false;
+        bool block_translate = false;
+        bool in_download = false;
+        bool in_translate = false;
+        std::atomic<int> download_cancel_hits{0};
+        std::atomic<int> translate_cancel_hits{0};
+    } ctx;
+
+    MlKitCBridgeVtable vt{};
+    vt.supports_language = [](void*, const char* code) -> bool {
+        return std::strcmp(code, "en") == 0 || std::strcmp(code, "pl") == 0;
+    };
+    vt.model_status = [](void* ud, const char*, const char*) -> int {
+        auto* c = static_cast<CancellableCtx*>(ud);
+        std::lock_guard lk(c->mu);
+        return c->downloaded ? 0 : 1;
+    };
+    vt.ensure_downloaded_cancellable = [](void* ud, const char*, const char*, bool,
+                                          const MlKitCancelToken* cancel) -> int {
+        auto* c = static_cast<CancellableCtx*>(ud);
+        CBridgeWaitState ws{&c->mu, &c->cv, &c->download_cancel_hits, false};
+        void* reg = (cancel && cancel->register_callback)
+                        ? cancel->register_callback(cancel->ctx, &on_c_bridge_wait_cancel, &ws)
+                        : nullptr;
+        bool cancelled = false;
+        {
+            std::unique_lock lk(c->mu);
+            c->in_download = true;
+            c->cv.notify_all();
+            if (c->block_download) {
+                c->cv.wait(lk, [&] { return ws.cancelled || !c->block_download; });
+            }
+            cancelled = ws.cancelled;
+            if (!cancelled) {
+                c->downloaded = true;
+            }
+        }
+        if (cancel && cancel->unregister_callback && reg) {
+            cancel->unregister_callback(cancel->ctx, reg);
+        }
+        return cancelled ? kMlKitCBridgeCancelled : kMlKitCBridgeOk;
+    };
+    // Intentionally leave legacy `vt.translate = nullptr` to verify translate_cancellable suffices.
+    vt.translate_cancellable = [](void* ud, const char*, const char*, const char* text,
+                                  size_t text_len, char* out_buf, size_t out_cap,
+                                  size_t* out_written, const MlKitCancelToken* cancel) -> int {
+        auto* c = static_cast<CancellableCtx*>(ud);
+        CBridgeWaitState ws{&c->mu, &c->cv, &c->translate_cancel_hits, false};
+        void* reg = (cancel && cancel->register_callback)
+                        ? cancel->register_callback(cancel->ctx, &on_c_bridge_wait_cancel, &ws)
+                        : nullptr;
+        bool cancelled = false;
+        {
+            std::unique_lock lk(c->mu);
+            c->in_translate = true;
+            c->cv.notify_all();
+            if (c->block_translate) {
+                c->cv.wait(lk, [&] { return ws.cancelled || !c->block_translate; });
+            }
+            cancelled = ws.cancelled;
+        }
+        if (cancel && cancel->unregister_callback && reg) {
+            cancel->unregister_callback(cancel->ctx, reg);
+        }
+        if (cancelled) {
+            return kMlKitCBridgeCancelled;
+        }
+        std::string out = "CANC:" + std::string(text, text_len) + std::string(300, '!');
+        *out_written = out.size();
+        if (!out_buf || out_cap <= out.size()) {
+            return kMlKitCBridgeBufferTooSmall;
+        }
+        std::memcpy(out_buf, out.data(), out.size() + 1);
+        return kMlKitCBridgeOk;
+    };
+    vt.user_data = &ctx;
+
+    MlKitEngineConfig cfg;
+    cfg.download_policy = MlKitDownloadPolicy::download_on_demand_any_network;
+    auto bridge = make_c_mlkit_bridge(vt);
+    CHECK(bridge);
+    auto engine = MlKitEngine::create(std::move(bridge).value(), cfg).value();
+    Translator translator(engine);
+
+    // 1. Cancel an in-flight download via std::stop_token propagation
+    ctx.block_download = true;
+    std::stop_source dl_stop;
+    auto dl_fut = std::async(std::launch::async, [&] {
+        return translator.translate({"Hello", {"en", "pl"}}, dl_stop.get_token());
+    });
+    {
+        std::unique_lock lk(ctx.mu);
+        ctx.cv.wait(lk, [&] { return ctx.in_download; });
+    }
+    dl_stop.request_stop();
+    CHECK(dl_fut.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    expect_error(dl_fut.get(), TranslationErrorCode::cancelled);
+    CHECK(ctx.download_cancel_hits.load() == 1);
+
+    // 2. Complete download normally, then cancel an in-flight translate call
+    {
+        std::lock_guard lk(ctx.mu);
+        ctx.block_download = false;
+        ctx.block_translate = true;
+    }
+    std::stop_source tr_stop;
+    auto tr_fut = std::async(std::launch::async, [&] {
+        return translator.translate({"Hello", {"en", "pl"}}, tr_stop.get_token());
+    });
+    {
+        std::unique_lock lk(ctx.mu);
+        ctx.cv.wait(lk, [&] { return ctx.in_translate; });
+    }
+    tr_stop.request_stop();
+    CHECK(tr_fut.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
+    expect_error(tr_fut.get(), TranslationErrorCode::cancelled);
+    CHECK(ctx.translate_cancel_hits.load() == 1);
+
+    // 3. Normal non-cancelled translate exercises retry growth path cleanly
+    {
+        std::lock_guard lk(ctx.mu);
+        ctx.block_translate = false;
+    }
+    const auto ok = translator.translate({"Hi", {"en", "pl"}});
+    CHECK(ok);
+    CHECK(ok.value().text == "CANC:Hi" + std::string(300, '!'));
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1073,6 +1322,8 @@ int main(int argc, char** argv) {
         {"mlkit_c_bridge_utf8_and_error_paths", mlkit_c_bridge_utf8_and_error_paths},
         {"audit_pack3_manifest_bergamot_and_mlkit_hardening",
          audit_pack3_manifest_bergamot_and_mlkit_hardening},
+        {"mlkit_per_model_concurrent_loading", mlkit_per_model_concurrent_loading},
+        {"mlkit_c_bridge_stop_token_propagation", mlkit_c_bridge_stop_token_propagation},
     };
     if (argc != 2) {
         return 2;

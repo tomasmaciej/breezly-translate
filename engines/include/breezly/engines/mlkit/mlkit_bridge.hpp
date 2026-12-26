@@ -27,6 +27,12 @@ enum class MlKitDownloadPolicy {
     download_on_demand_any_network,
 };
 
+// Return codes shared across MlKitCBridgeVtable ensure_downloaded and translate callbacks.
+inline constexpr int kMlKitCBridgeOk = 0;
+inline constexpr int kMlKitCBridgeError = -1;
+inline constexpr int kMlKitCBridgeBufferTooSmall = -2;
+inline constexpr int kMlKitCBridgeCancelled = -3;
+
 // Platform bridge contract for Google ML Kit On-Device Translation (Android JNI / iOS
 // Swift/Obj-C++). Implementations must be thread-safe for status queries and model preparation.
 class IMlKitPlatformBridge {
@@ -52,6 +58,21 @@ class IMlKitPlatformBridge {
     }
 };
 
+// Cooperative cancellation handle propagated from std::stop_token across C/JNI/Obj-C++ bridge
+// boundaries. Valid only for the duration of the bridge callback invocation receiving it.
+struct MlKitCancelToken {
+    // Returns true if cancellation has been requested.
+    bool (*is_cancelled)(void* ctx) = nullptr;
+    // Registers a one-shot callback invoked when cancellation is requested (may fire synchronously
+    // on the calling thread if already cancelled). Returns an opaque handle to pass to
+    // `unregister_callback`, or nullptr if cancellation cannot be observed.
+    void* (*register_callback)(void* ctx, void (*on_cancel)(void* arg), void* arg) = nullptr;
+    // Unregisters a previously registered callback and blocks until any in-flight `on_cancel`
+    // invocation completes. Safe to call with registration == nullptr.
+    void (*unregister_callback)(void* ctx, void* registration) = nullptr;
+    void* ctx = nullptr;
+};
+
 // C-ABI-friendly callback table for binding Android JNI or Apple Swift/Obj-C++ ML Kit SDKs
 // into MlKitEngine without exposing C++ STL types across language boundaries.
 struct MlKitCBridgeVtable {
@@ -69,6 +90,17 @@ struct MlKitCBridgeVtable {
     void (*destroy_user_data)(void* user_data) = nullptr;
     void* user_data = nullptr;
     std::size_t max_input_bytes = 0;  // 0 = unlimited
+
+    // Optional cancellation-aware hooks (preferred over `ensure_downloaded` / `translate` when
+    // non-null). Return `kMlKitCBridgeCancelled` (-3) when aborted due to cancellation.
+    // `cancel` may be null when the caller's stop_token cannot be stopped.
+    int (*ensure_downloaded_cancellable)(void* user_data, const char* src_lang,
+                                         const char* dst_lang, bool wifi_only,
+                                         const MlKitCancelToken* cancel) = nullptr;
+    int (*translate_cancellable)(void* user_data, const char* src_lang, const char* dst_lang,
+                                 const char* text, size_t text_len, char* out_buffer,
+                                 size_t out_capacity, size_t* out_written,
+                                 const MlKitCancelToken* cancel) = nullptr;
 };
 
 [[nodiscard]] Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(

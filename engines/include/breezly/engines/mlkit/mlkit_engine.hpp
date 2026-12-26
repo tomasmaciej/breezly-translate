@@ -7,6 +7,7 @@
 #include <optional>
 #include <stop_token>
 #include <string>
+#include <unordered_set>
 
 #include "breezly/engine/translation_engine.hpp"
 #include "breezly/engines/mlkit/mlkit_bridge.hpp"
@@ -23,7 +24,8 @@ struct MlKitEngineConfig {
 
 // Google ML Kit On-Device Translation adapter implementing ITranslationEngine.
 // Delegates platform SDK calls (Android/iOS) through IMlKitPlatformBridge while enforcing
-// offline-first policy, BCP 47 normalization, cancellation, and error mapping.
+// offline-first policy, BCP 47 normalization, per-model load synchronization, cancellation,
+// and error mapping.
 class MlKitEngine final : public ITranslationEngine {
    public:
     [[nodiscard]] static Result<std::shared_ptr<MlKitEngine>> create(
@@ -53,7 +55,7 @@ class MlKitEngine final : public ITranslationEngine {
     std::optional<std::size_t> max_input_bytes_;
     std::mutex load_mutex_;
     std::condition_variable_any load_cv_;
-    bool loading_ = false;
+    std::unordered_set<std::string> loading_models_;
 };
 
 }  // namespace breezly::engines

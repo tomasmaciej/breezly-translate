@@ -383,7 +383,9 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
                 manifest_trailing_slash_dot_and_cwd concurrent_load_cancellation_no_deadlock
                 manifest_symlink_escape_rejected bergamot_config_builder_and_native_flag
                 mlkit_c_bridge_utf8_and_error_paths
-                audit_pack3_manifest_bergamot_and_mlkit_hardening)
+                audit_pack3_manifest_bergamot_and_mlkit_hardening
+                mlkit_per_model_concurrent_loading
+                mlkit_c_bridge_stop_token_propagation)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()

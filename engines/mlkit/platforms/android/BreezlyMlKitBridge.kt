@@ -13,15 +13,19 @@ import java.io.Closeable
 import java.util.Collections
 import java.util.HashMap
 import java.util.LinkedHashMap
+import java.util.LinkedHashSet
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Reference Kotlin backend for Breezly's `make_android_mlkit_bridge()` JNI adapter.
  *
  * Requirements:
  * - Add `implementation("com.google.mlkit:translate:17.0.3")` to your Android Gradle module.
- * - Keep this class and its 5 JNI entry points in ProGuard/R8 (see `docs/MLKIT.md`).
+ * - Keep this class and its JNI entry points in ProGuard/R8 (see `docs/MLKIT.md`).
  * - Always invoke Breezly translation/download calls from a background thread (never the main UI
  *   thread). Blocking calls on the Android main thread fail fast instead of causing an ANR.
  */
@@ -32,12 +36,14 @@ class BreezlyMlKitBridge(
 ) : Closeable {
 
     companion object {
-        // Matches MlKitCBridgeVtable::model_status integer contract in Breezly::MlKit.
+        // Matches MlKitCBridgeVtable integer contracts in Breezly::MlKit.
         const val STATUS_DOWNLOADED = 0
         const val STATUS_NOT_DOWNLOADED = 1
         const val STATUS_DOWNLOADING = 2
         const val STATUS_UNAVAILABLE = 3
         const val STATUS_ERROR = -1
+        const val STATUS_CANCELLED = -3
+        private const val MAX_EARLY_CANCEL_ENTRIES = 1024
     }
 
     private class CachedTranslator(val src: String, val dst: String, val client: Translator) {
@@ -45,12 +51,25 @@ class BreezlyMlKitBridge(
         var retired: Boolean = false
     }
 
+    private class PendingOperation {
+        val latch = CountDownLatch(1)
+        @Volatile var cancelled: Boolean = false
+        @Volatile var completed: Boolean = false
+        var value: Any? = null
+        var failure: Exception? = null
+    }
+
     private val modelManager: RemoteModelManager = RemoteModelManager.getInstance()
+    private val directExecutor = Executor { command -> command.run() }
     private val stateLock = Any()
+    private val opsLock = Any()
     // Per-language active download, in-flight translation, and deletion guards under stateLock.
     private val activeDownloads: MutableMap<String, Int> = HashMap()
     private val inFlightPerLang: MutableMap<String, Int> = HashMap()
     private val deletingLanguages: MutableSet<String> = HashSet()
+    // Active cancellable operations keyed by JNI opId under opsLock (never nested with stateLock).
+    private val activeOps: MutableMap<Long, PendingOperation> = HashMap()
+    private val earlyCancelledOps: LinkedHashSet<Long> = LinkedHashSet()
     private val cacheCapacity = maxCachedTranslators.coerceAtLeast(1)
     private val downloadTimeoutSec = downloadTimeoutSeconds.coerceAtLeast(1L)
     private val translateTimeoutSec = translateTimeoutSeconds.coerceAtLeast(1L)
@@ -185,6 +204,48 @@ class BreezlyMlKitBridge(
         }
     }
 
+    private fun registerOperation(opId: Long): PendingOperation? {
+        val op = PendingOperation()
+        if (opId == 0L) {
+            return op
+        }
+        synchronized(opsLock) {
+            if (closed || earlyCancelledOps.remove(opId)) {
+                return null
+            }
+            activeOps[opId] = op
+        }
+        return op
+    }
+
+    private fun unregisterOperation(opId: Long) {
+        if (opId == 0L) return
+        synchronized(opsLock) {
+            activeOps.remove(opId)
+        }
+    }
+
+    /** Called via JNI: `(J)V` */
+    fun cancelOperation(opId: Long) {
+        if (opId == 0L) return
+        synchronized(opsLock) {
+            val op = activeOps[opId]
+            if (op != null) {
+                op.cancelled = true
+                op.latch.countDown()
+            } else if (!closed) {
+                earlyCancelledOps.add(opId)
+                if (earlyCancelledOps.size > MAX_EARLY_CANCEL_ENTRIES) {
+                    val it = earlyCancelledOps.iterator()
+                    if (it.hasNext()) {
+                        it.next()
+                        it.remove()
+                    }
+                }
+            }
+        }
+    }
+
     /** Called via JNI: `(Ljava/lang/String;)Z` */
     fun supportsLanguage(langCode: String): Boolean {
         return !closed && resolveLanguage(langCode) != null
@@ -220,11 +281,26 @@ class BreezlyMlKitBridge(
 
     /** Called via JNI: `(Ljava/lang/String;Ljava/lang/String;Z)I` */
     fun ensureDownloaded(sourceLang: String, targetLang: String, requireWifi: Boolean): Int {
+        return ensureDownloadedCancellable(0L, sourceLang, targetLang, requireWifi)
+    }
+
+    /** Called via JNI: `(JLjava/lang/String;Ljava/lang/String;Z)I` */
+    fun ensureDownloadedCancellable(
+        opId: Long,
+        sourceLang: String,
+        targetLang: String,
+        requireWifi: Boolean,
+    ): Int {
         if (closed || isMainThread()) return STATUS_ERROR
         val src = resolveLanguage(sourceLang) ?: return STATUS_ERROR
         val dst = resolveLanguage(targetLang) ?: return STATUS_ERROR
         if (src == dst) return STATUS_ERROR
-        val entry = acquireTranslator(src, dst) ?: return STATUS_ERROR
+        val op = registerOperation(opId) ?: return if (closed) STATUS_ERROR else STATUS_CANCELLED
+        val entry = acquireTranslator(src, dst)
+        if (entry == null) {
+            unregisterOperation(opId)
+            return STATUS_ERROR
+        }
 
         val conditionsBuilder = DownloadConditions.Builder()
         if (requireWifi) {
@@ -236,24 +312,46 @@ class BreezlyMlKitBridge(
             markLanguageDownloadDeltaLocked(src, +1)
             markLanguageDownloadDeltaLocked(dst, +1)
         }
+        val released = AtomicBoolean(false)
+        val releaseOnce = {
+            if (released.compareAndSet(false, true)) {
+                synchronized(stateLock) {
+                    markLanguageDownloadDeltaLocked(src, -1)
+                    markLanguageDownloadDeltaLocked(dst, -1)
+                }
+                releaseTranslator(entry)
+            }
+        }
+
         return try {
-            Tasks.await(
-                entry.client.downloadModelIfNeeded(conditions),
-                downloadTimeoutSec,
-                TimeUnit.SECONDS,
-            )
-            0
+            val task = entry.client.downloadModelIfNeeded(conditions)
+            task.addOnCompleteListener(directExecutor) { completedTask ->
+                try {
+                    if (completedTask.isCanceled) {
+                        op.cancelled = true
+                    } else if (!completedTask.isSuccessful) {
+                        op.failure = completedTask.exception ?: RuntimeException("Download failed")
+                    }
+                    op.completed = true
+                } finally {
+                    releaseOnce()
+                    op.latch.countDown()
+                }
+            }
+            val signaled = op.latch.await(downloadTimeoutSec, TimeUnit.SECONDS)
+            when {
+                op.cancelled -> STATUS_CANCELLED
+                !signaled || !op.completed || op.failure != null -> STATUS_ERROR
+                else -> 0
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            STATUS_ERROR
+            if (op.cancelled) STATUS_CANCELLED else STATUS_ERROR
         } catch (_: Exception) {
+            releaseOnce()
             STATUS_ERROR
         } finally {
-            synchronized(stateLock) {
-                markLanguageDownloadDeltaLocked(src, -1)
-                markLanguageDownloadDeltaLocked(dst, -1)
-            }
-            releaseTranslator(entry)
+            unregisterOperation(opId)
         }
     }
 
@@ -262,27 +360,69 @@ class BreezlyMlKitBridge(
      * Uses raw UTF-8 byte arrays to guarantee lossless supplementary Unicode (emoji/CJK) handling.
      */
     fun translateUtf8(sourceLang: String, targetLang: String, utf8Input: ByteArray): ByteArray? {
+        return translateUtf8Cancellable(0L, sourceLang, targetLang, utf8Input)
+    }
+
+    /**
+     * Called via JNI: `(JLjava/lang/String;Ljava/lang/String;[B)[B`
+     * Cancellable counterpart of `translateUtf8` unblocked immediately by `cancelOperation(opId)`.
+     */
+    fun translateUtf8Cancellable(
+        opId: Long,
+        sourceLang: String,
+        targetLang: String,
+        utf8Input: ByteArray,
+    ): ByteArray? {
         if (closed || isMainThread()) return null
         val src = resolveLanguage(sourceLang) ?: return null
         val dst = resolveLanguage(targetLang) ?: return null
         if (src == dst) return null
-        val entry = acquireTranslator(src, dst) ?: return null
+        val op = registerOperation(opId) ?: return null
+        val entry = acquireTranslator(src, dst)
+        if (entry == null) {
+            unregisterOperation(opId)
+            return null
+        }
 
         val inputText = String(utf8Input, Charsets.UTF_8)
+        val released = AtomicBoolean(false)
+        val releaseOnce = {
+            if (released.compareAndSet(false, true)) {
+                releaseTranslator(entry)
+            }
+        }
+
         return try {
-            val translated = Tasks.await(
-                entry.client.translate(inputText),
-                translateTimeoutSec,
-                TimeUnit.SECONDS,
-            )
-            translated.toByteArray(Charsets.UTF_8)
+            val task = entry.client.translate(inputText)
+            task.addOnCompleteListener(directExecutor) { completedTask ->
+                try {
+                    if (completedTask.isCanceled) {
+                        op.cancelled = true
+                    } else if (completedTask.isSuccessful) {
+                        op.value = completedTask.result
+                    } else {
+                        op.failure = completedTask.exception ?: RuntimeException("Translate failed")
+                    }
+                    op.completed = true
+                } finally {
+                    releaseOnce()
+                    op.latch.countDown()
+                }
+            }
+            val signaled = op.latch.await(translateTimeoutSec, TimeUnit.SECONDS)
+            if (op.cancelled || !signaled || !op.completed || op.failure != null) {
+                null
+            } else {
+                (op.value as? String)?.toByteArray(Charsets.UTF_8)
+            }
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             null
         } catch (_: Exception) {
+            releaseOnce()
             null
         } finally {
-            releaseTranslator(entry)
+            unregisterOperation(opId)
         }
     }
 
@@ -367,6 +507,14 @@ class BreezlyMlKitBridge(
                 }
             }
             translatorCache.clear()
+        }
+        synchronized(opsLock) {
+            for (op in activeOps.values) {
+                op.cancelled = true
+                op.latch.countDown()
+            }
+            activeOps.clear()
+            earlyCancelledOps.clear()
         }
         for (client in toClose) {
             safeClose(client)
