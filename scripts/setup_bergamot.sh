@@ -5,7 +5,9 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SDK_DIR="${ROOT_DIR}/third_party/bergamot-translator"
 MODELS_DIR="${ROOT_DIR}/models"
 BERGAMOT_REPO="https://github.com/browsermt/bergamot-translator.git"
-BERGAMOT_COMMIT="${BREEZLY_BERGAMOT_COMMIT:-}"
+# Default pinned commit SHA for reproducible native Bergamot SDK builds.
+DEFAULT_BERGAMOT_COMMIT="9271618ebbdc5d21ac4dc4df9e72beb7ce644774"
+BERGAMOT_COMMIT="${BREEZLY_BERGAMOT_COMMIT:-${DEFAULT_BERGAMOT_COMMIT}}"
 REGISTRY_URL="${BREEZLY_MODELS_REGISTRY_URL:-https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json}"
 
 DO_SDK=0
@@ -22,7 +24,8 @@ Prepares Mozilla Bergamot SDK and/or official Firefox Translations models for Br
 Options:
   --all                   Clone/update Bergamot SDK and download default models (en-pl, pl-en)
   --sdk                   Clone/update browsermt/bergamot-translator into third_party/
-  --commit <sha>          Pin Bergamot SDK checkout to a specific Git commit SHA
+                          (defaults to pinned commit ${DEFAULT_BERGAMOT_COMMIT})
+  --commit <sha|latest>   Override Bergamot SDK checkout with a 40-char Git commit SHA or 'latest'
                           (or set BREEZLY_BERGAMOT_COMMIT)
   --models <p1> [p2 ...]  Download language pairs (e.g. en-pl pl-en en-de) into models/
                           from Mozilla's official GCS model registry and update models/manifest.ini
@@ -32,7 +35,8 @@ Options:
 
 Examples:
   ./scripts/setup_bergamot.sh --all
-  ./scripts/setup_bergamot.sh --sdk --commit <sha>
+  ./scripts/setup_bergamot.sh --sdk --commit <40-char-sha>
+  ./scripts/setup_bergamot.sh --sdk --commit latest
   ./scripts/setup_bergamot.sh --models en-pl pl-en
   ./scripts/setup_bergamot.sh --models en-de --arch tiny
 EOF
@@ -59,7 +63,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --commit)
             if [[ $# -lt 2 ]]; then
-                echo "Error: --commit requires a Git commit SHA." >&2
+                echo "Error: --commit requires a 40-character Git commit SHA or 'latest'." >&2
                 exit 1
             fi
             BERGAMOT_COMMIT="$2"
@@ -113,17 +117,21 @@ require_cmd() {
 
 if [[ $DO_SDK -eq 1 ]]; then
     require_cmd git
+    if [[ "${BERGAMOT_COMMIT}" != "latest" && ! "${BERGAMOT_COMMIT}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+        echo "Error: BERGAMOT_COMMIT ('${BERGAMOT_COMMIT}') must be a full 40-character hex Git SHA or 'latest'." >&2
+        exit 1
+    fi
     mkdir -p "$(dirname "${SDK_DIR}")"
     if [[ -d "${SDK_DIR}/.git" ]]; then
         echo "==> Updating existing Bergamot SDK in ${SDK_DIR}"
-        if [[ -n "${BERGAMOT_COMMIT}" ]]; then
+        if [[ "${BERGAMOT_COMMIT}" != "latest" ]]; then
             git -C "${SDK_DIR}" fetch --depth 1 origin "${BERGAMOT_COMMIT}"
             git -C "${SDK_DIR}" checkout --detach "${BERGAMOT_COMMIT}"
         fi
         git -C "${SDK_DIR}" submodule update --init --recursive
     else
         echo "==> Cloning browsermt/bergamot-translator into ${SDK_DIR}"
-        if [[ -n "${BERGAMOT_COMMIT}" ]]; then
+        if [[ "${BERGAMOT_COMMIT}" != "latest" ]]; then
             git init "${SDK_DIR}"
             git -C "${SDK_DIR}" remote add origin "${BERGAMOT_REPO}"
             git -C "${SDK_DIR}" fetch --depth 1 origin "${BERGAMOT_COMMIT}"
