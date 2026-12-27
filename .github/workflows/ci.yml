@@ -37,7 +37,7 @@ jobs:
       - name: Verify GitHub Actions and Bergamot commit SHA pinning
         run: |
           # Every third-party action reference in workflows must be pinned to a 40-char commit SHA.
-          UNPINNED="$(grep -En '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*' .github/workflows/*.yml | grep -Ev '@[0-9a-f]{40}([[:space:]]*(#.*)?$)' || true)"
+          UNPINNED="$(find .github/workflows -type f \( -name '*.yml' -o -name '*.yaml' \) -print0 | xargs -0 grep -HEn '^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*' | grep -Ev '@[0-9a-f]{40}([[:space:]]*(#.*)?$)' || true)"
           if [ -n "$UNPINNED" ]; then
             echo "Unpinned GitHub Actions references detected:" >&2
             echo "$UNPINNED" >&2
@@ -141,8 +141,14 @@ jobs:
         run: |
           for target in utf8 model_manifest placeholder_protector glossary sentence_buffer language_detector; do
             echo "==> Fuzzing ${target}"
-            ./build/fuzz/fuzz_${target} "fuzz/corpus/${target}" \
-              -runs=2000 -max_total_time=10 -timeout=5 -print_final_stats=1
+            rm -rf "/tmp/fuzz_work_${target}"
+            mkdir -p "/tmp/fuzz_work_${target}"
+            DICT_ARGS=()
+            if [ -f "fuzz/dict/${target}.dict" ]; then
+              DICT_ARGS+=("-dict=fuzz/dict/${target}.dict")
+            fi
+            ./build/fuzz/fuzz_${target} "/tmp/fuzz_work_${target}" "fuzz/corpus/${target}" \
+              "${DICT_ARGS[@]}" -runs=2000 -max_total_time=10 -timeout=5 -print_final_stats=1
           done
 
   linux:

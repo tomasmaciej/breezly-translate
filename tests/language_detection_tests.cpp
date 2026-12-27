@@ -356,6 +356,37 @@ void detect_shared_script_ui_and_unsupported_latin() {
     }
 }
 
+void detect_cyrillic_word_order_invariance_and_nfd() {
+    HeuristicLanguageDetector detector;
+
+    // Regression for AUD-03: Cyrillic detection must be invariant to word order (whether a
+    // Bulgarian hard-sign word appears at the start or end of the sentence).
+    const auto bg_first = detector.detect("български текст с думи за превод на съдържание");
+    const auto bg_last = detector.detect("текст с думи за превод на съдържание български");
+    CHECK(bg_first && bg_last);
+    CHECK(!bg_first.value().is_reliable && !bg_last.value().is_reliable);
+    CHECK(bg_first.value().language == bg_last.value().language);
+    CHECK(std::fabs(bg_first.value().confidence - bg_last.value().confidence) < 1e-5f);
+
+    // Regression for AUD-04: NFD (decomposed combining marks from macOS/iOS) must match NFC
+    // for Polish, German, French, and unsupported Latin (Czech/Swedish).
+    const auto pl_nfc = detector.detect("Dzień dobry, czy możesz przetłumaczyć ten tekst?");
+    const auto pl_nfd =
+        detector.detect("Dzien\u0301 dobry, czy moz\u0307esz przet\u0142umaczyc\u0301 ten tekst?");
+    CHECK(pl_nfc && pl_nfd);
+    CHECK(pl_nfd.value().language == "pl" && pl_nfd.value().is_reliable);
+    CHECK(std::fabs(pl_nfc.value().confidence - pl_nfd.value().confidence) < 1e-4f);
+
+    const auto de_nfd =
+        detector.detect("Guten Morgen, das ist eine sehr gute U\u0308bersetzung fu\u0308r dich.");
+    CHECK(de_nfd && de_nfd.value().language == "de" && de_nfd.value().is_reliable);
+
+    // NFD Czech ("De\u030Ckuji za pr\u030Ceklad") must still be recognized as unsupported Latin
+    const auto cs_nfd =
+        detector.detect("Dobry\u0301 den, jak se ma\u0301te? De\u030Ckuji za pr\u030Ceklad.");
+    CHECK(cs_nfd && !cs_nfd.value().is_reliable && cs_nfd.value().confidence < 0.5f);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -376,6 +407,8 @@ int main(int argc, char** argv) {
          detect_unsupported_shared_scripts_calibrated},
         {"detect_shared_script_ui_and_unsupported_latin",
          detect_shared_script_ui_and_unsupported_latin},
+        {"detect_cyrillic_word_order_invariance_and_nfd",
+         detect_cyrillic_word_order_invariance_and_nfd},
     };
     if (argc != 2) {
         return 2;

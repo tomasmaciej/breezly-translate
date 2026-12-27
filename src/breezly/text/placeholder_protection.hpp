@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -57,7 +58,10 @@ class PlaceholderProtector {
                                               const std::vector<ProtectedSpan>& spans) const;
 
    private:
+    struct CustomLiteralTrie;
+
     PlaceholderProtectionOptions options_;
+    std::shared_ptr<const CustomLiteralTrie> custom_literal_trie_;
 };
 
 }  // namespace breezly

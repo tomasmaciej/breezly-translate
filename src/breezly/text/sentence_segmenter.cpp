@@ -161,7 +161,18 @@ std::vector<std::size_t> DefaultSentenceSegmenter::find_boundaries(std::string_v
         }
 
         if (is_cjk_terminator(text, i)) {
-            const std::size_t end = consume_closing_punctuation(text, i + 3);
+            std::size_t terminator_end = i + 3;
+            while (terminator_end < text.size()) {
+                if (is_cjk_terminator(text, terminator_end)) {
+                    terminator_end += 3;
+                } else if (text[terminator_end] == '.' || text[terminator_end] == '!' ||
+                           text[terminator_end] == '?') {
+                    ++terminator_end;
+                } else {
+                    break;
+                }
+            }
+            const std::size_t end = consume_closing_punctuation(text, terminator_end);
             if (end == text.size()) {
                 break;
             }

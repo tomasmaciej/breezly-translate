@@ -512,14 +512,16 @@ void collect_existing_token_ids(std::string_view sv, std::unordered_set<std::siz
         while (num_end < sv.size() && is_ascii_digit(sv[num_end])) {
             ++num_end;
         }
-        if (num_end > num_start && sv.substr(num_end).starts_with(kPhSuffix)) {
+        if (num_end > num_start) {
+            // Reserve every "<prefix><digits>" regardless of whether "__" follows, so an emitted
+            // token immediately after "__BREEZLY_PH_0" or "__BREEZLY_PH_0_" cannot complete a
+            // colliding token prefix and corrupt restoration.
             std::size_t id = 0;
             const auto [ptr, ec] = std::from_chars(sv.data() + num_start, sv.data() + num_end, id);
             if (ec == std::errc{} && ptr == sv.data() + num_end) {
                 used_ids.insert(id);
             }
-            // Resume at num_end (start of "__") so overlapping "__BREEZLY_PH_0__BREEZLY_PH_1__"
-            // is still scanned.
+            // Resume at num_end so adjacent "__BREEZLY_PH_0__BREEZLY_PH_1__" is still scanned.
             p = num_end;
         } else {
             // Advance by 1 so overlapping "__BREEZLY_PH__BREEZLY_PH_0__" is never skipped.
@@ -530,6 +532,87 @@ void collect_existing_token_ids(std::string_view sv, std::unordered_set<std::siz
 
 }  // namespace
 
+struct PlaceholderProtector::CustomLiteralTrie {
+    struct Node {
+        std::size_t first_child = 0;
+        std::size_t next_sibling = 0;
+        unsigned char byte = 0;
+        bool is_terminal = false;
+    };
+
+    std::array<std::size_t, 256> root_child_{};
+    std::vector<Node> nodes_;
+    bool has_any_ = false;
+
+    void build(const std::vector<std::string>& literals) {
+        std::size_t total_bytes = 0;
+        for (const auto& lit : literals) {
+            total_bytes += lit.size();
+        }
+        if (total_bytes == 0) {
+            return;
+        }
+        nodes_.reserve(std::min<std::size_t>(total_bytes + 1, 65536));
+        nodes_.emplace_back();  // Index 0 = dummy root sentinel.
+        for (const auto& lit : literals) {
+            if (lit.empty()) {
+                continue;
+            }
+            has_any_ = true;
+            const auto first_b = static_cast<unsigned char>(lit[0]);
+            std::size_t curr = root_child_[first_b];
+            if (curr == 0) {
+                curr = nodes_.size();
+                nodes_.push_back(Node{0, 0, first_b, false});
+                root_child_[first_b] = curr;
+            }
+            for (std::size_t k = 1; k < lit.size(); ++k) {
+                const auto b = static_cast<unsigned char>(lit[k]);
+                std::size_t child = nodes_[curr].first_child;
+                while (child != 0 && nodes_[child].byte != b) {
+                    child = nodes_[child].next_sibling;
+                }
+                if (child == 0) {
+                    child = nodes_.size();
+                    const std::size_t prev_first = nodes_[curr].first_child;
+                    nodes_.push_back(Node{0, prev_first, b, false});
+                    nodes_[curr].first_child = child;
+                }
+                curr = child;
+            }
+            nodes_[curr].is_terminal = true;
+        }
+    }
+
+    [[nodiscard]] std::size_t longest_match(std::string_view text, std::size_t pos) const noexcept {
+        if (!has_any_ || pos >= text.size()) {
+            return 0;
+        }
+        std::size_t curr = root_child_[static_cast<unsigned char>(text[pos])];
+        if (curr == 0) {
+            return 0;
+        }
+        std::size_t best_len = nodes_[curr].is_terminal ? 1 : 0;
+        std::size_t scan = pos + 1;
+        while (scan < text.size()) {
+            const auto b = static_cast<unsigned char>(text[scan]);
+            std::size_t child = nodes_[curr].first_child;
+            while (child != 0 && nodes_[child].byte != b) {
+                child = nodes_[child].next_sibling;
+            }
+            if (child == 0) {
+                break;
+            }
+            curr = child;
+            ++scan;
+            if (nodes_[curr].is_terminal) {
+                best_len = scan - pos;
+            }
+        }
+        return best_len;
+    }
+};
+
 PlaceholderProtector::PlaceholderProtector(PlaceholderProtectionOptions options)
     : options_(std::move(options)) {
     std::sort(options_.custom_literals.begin(), options_.custom_literals.end(),
@@ -539,6 +622,13 @@ PlaceholderProtector::PlaceholderProtector(PlaceholderProtectionOptions options)
                   }
                   return a < b;
               });
+    if (!options_.custom_literals.empty()) {
+        auto trie = std::make_shared<CustomLiteralTrie>();
+        trie->build(options_.custom_literals);
+        if (trie->has_any_) {
+            custom_literal_trie_ = std::move(trie);
+        }
+    }
 }
 
 Result<ProtectedText> PlaceholderProtector::protect(std::string_view text) const {
@@ -590,18 +680,13 @@ Result<ProtectedText> PlaceholderProtector::protect(
 
     std::size_t i = 0;
     while (i < text.size()) {
-        bool matched = false;
-
-        for (const auto& lit : options_.custom_literals) {
-            if (i + lit.size() <= text.size() && text.substr(i, lit.size()) == lit) {
-                emit_span(lit, PlaceholderKind::identifier);
-                i += lit.size();
-                matched = true;
-                break;
+        if (custom_literal_trie_) {
+            const std::size_t lit_len = custom_literal_trie_->longest_match(text, i);
+            if (lit_len > 0) {
+                emit_span(text.substr(i, lit_len), PlaceholderKind::identifier);
+                i += lit_len;
+                continue;
             }
-        }
-        if (matched) {
-            continue;
         }
 
         std::size_t len = 0;

@@ -42,6 +42,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     std::string_view remaining(reinterpret_cast<const char*>(data + 1), size - 1);
 
     breezly::Glossary glossary({"en", "pl"});
+    breezly::Glossary identity_glossary({"en", "en"});
     for (std::size_t i = 0; i < rule_count && !remaining.empty(); ++i) {
         const auto rule_flags = static_cast<unsigned char>(remaining[0]);
         remaining.remove_prefix(1);
@@ -50,6 +51,9 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         const bool case_sensitive = (rule_flags & 0x01U) != 0;
         const bool whole_word = (rule_flags & 0x02U) != 0;
         (void)glossary.add_rule(src, dst, case_sensitive, whole_word);
+        if (case_sensitive) {
+            (void)identity_glossary.add_rule(src, src, true, whole_word);
+        }
     }
 
     std::vector<std::string> skip_tokens;
@@ -70,11 +74,29 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         check(masked.value().replacements.empty());
     }
 
-    // Restoring the exact masked output must always succeed and produce valid UTF-8.
+    // Restoring the exact masked output must always succeed, produce valid UTF-8, and match the
+    // exact expected byte length after 1:1 token substitution.
     auto restored =
         glossary.restore_after_translation(masked.value().text, masked.value().replacements);
     check(restored.has_value());
     check(breezly::is_valid_utf8(restored.value()));
+    std::size_t expected_len = masked.value().text.size();
+    for (const auto& [tok, target] : masked.value().replacements) {
+        check(expected_len >= tok.size());
+        expected_len = expected_len - tok.size() + target.size();
+    }
+    check(restored.value().size() == expected_len);
+
+    // Exact 1:1 round-trip invariant on case-sensitive identity rules catches silent prefix
+    // collision corruption (AUD-01).
+    if (!identity_glossary.empty()) {
+        auto id_masked = identity_glossary.apply_before_translation(text, skip_tokens);
+        check(id_masked.has_value());
+        auto id_restored = identity_glossary.restore_after_translation(
+            id_masked.value().text, id_masked.value().replacements);
+        check(id_restored.has_value());
+        check(id_restored.value() == text);
+    }
 
     // Also fuzz restore_after_translation on untrusted input where tokens may be missing/corrupted.
     (void)glossary.restore_after_translation(text, masked.value().replacements);

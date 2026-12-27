@@ -381,6 +381,34 @@ void unicode_ellipsis_and_cjk_chunk_invariance() {
     }
 }
 
+void cjk_multiple_terminators() {
+    // Regression for AUD-09: consecutive CJK terminators (！！, ！？) must stay grouped.
+    auto engine = std::make_shared<MockEngine>();
+    Translator translator(engine);
+
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r = s.push("「すごい！！」次の文");
+        CHECK(r && r.value().size() == 1);
+        CHECK(r.value()[0].text == "「すごい！！」");
+        auto fin = s.finish();
+        CHECK(fin && fin.value().size() == 1);
+        CHECK(fin.value()[0].text == "次の文");
+    }
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r1 = s.push("本当！");
+        CHECK(r1 && r1.value().empty());
+        auto r2 = s.push("？はい。次");
+        CHECK(r2 && r2.value().size() == 2);
+        CHECK(r2.value()[0].text == "本当！？");
+        CHECK(r2.value()[1].text == "はい。");
+        auto fin = s.finish();
+        CHECK(fin && fin.value().size() == 1);
+        CHECK(fin.value()[0].text == "次");
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -398,6 +426,7 @@ int main(int argc, char** argv) {
         {"multibyte_forced_split_no_spaces", multibyte_forced_split_no_spaces},
         {"mixed_terminator_not_ellipsis", mixed_terminator_not_ellipsis},
         {"unicode_ellipsis_and_cjk_chunk_invariance", unicode_ellipsis_and_cjk_chunk_invariance},
+        {"cjk_multiple_terminators", cjk_multiple_terminators},
     };
     if (argc != 2) {
         return 2;

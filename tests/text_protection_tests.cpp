@@ -460,6 +460,89 @@ void glossary_nfd_combining_whole_word() {
     CHECK(restored && restored.value() == "cafe\xCC\x81 and coffee.");
 }
 
+void placeholder_and_glossary_prefix_adjacent_no_corruption() {
+    // Regression for AUD-01: input containing "<prefix><digits>" (with 0 or 1 trailing '_')
+    // directly before a protected span or glossary term must never corrupt round-trip restoration.
+    PlaceholderProtector protector;
+    for (std::string_view sample : {
+             "__BREEZLY_PH_0{x}",
+             "__BREEZLY_PH_0_{x}",
+             "__BREEZLY_PH_00{x}",
+             "__BREEZLY_PH_0{a}__BREEZLY_PH_1_{b}",
+             "prefix __BREEZLY_PH_0{hero} suffix",
+         }) {
+        auto prot = protector.protect(sample);
+        CHECK(prot && !prot.value().spans.empty());
+        auto restored = protector.restore(prot.value().text, prot.value().spans);
+        CHECK(restored);
+        CHECK(restored.value() == sample);
+    }
+
+    Glossary g({"en", "pl"});
+    CHECK(g.add_rule("Mana", "ManaPL", true, false));
+    for (const auto& [input, expected] : std::vector<std::pair<std::string_view, std::string_view>>{
+             {"__BREEZLY_GLOSSARY_0Mana", "__BREEZLY_GLOSSARY_0ManaPL"},
+             {"__BREEZLY_GLOSSARY_0_Mana", "__BREEZLY_GLOSSARY_0_ManaPL"},
+             {"__BREEZLY_GLOSSARY_00Mana", "__BREEZLY_GLOSSARY_00ManaPL"},
+             {"__BREEZLY_GLOSSARY_0Mana __BREEZLY_GLOSSARY_1_Mana",
+              "__BREEZLY_GLOSSARY_0ManaPL __BREEZLY_GLOSSARY_1_ManaPL"},
+         }) {
+        auto masked = g.apply_before_translation(input);
+        CHECK(masked && !masked.value().replacements.empty());
+        auto restored =
+            g.restore_after_translation(masked.value().text, masked.value().replacements);
+        CHECK(restored);
+        CHECK(restored.value() == expected);
+    }
+}
+
+void placeholder_many_custom_literals_linear_time() {
+    // Regression for AUD-05: hundreds of custom literals on a large input must run in O(N) via
+    // CustomLiteralTrie without O(N*L) slowdown, preserving longest-match semantics.
+    PlaceholderProtectionOptions opts;
+    opts.custom_literals.reserve(502);
+    for (int i = 0; i < 500; ++i) {
+        opts.custom_literals.push_back("QUEST_KEY_" + std::to_string(i));
+    }
+    opts.custom_literals.push_back("HeroName");
+    opts.custom_literals.push_back("HeroNameEx");
+    PlaceholderProtector protector(opts);
+
+    std::string input;
+    input.reserve(100000);
+    for (int i = 0; i < 2000; ++i) {
+        input.append("Regular dialogue text without matches. ");
+    }
+    input.append("Meet HeroNameEx and QUEST_KEY_499 today.");
+
+    const auto start = std::chrono::steady_clock::now();
+    auto prot = protector.protect(input);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count();
+    CHECK(prot);
+    CHECK(prot.value().spans.size() == 2);
+    CHECK(prot.value().spans[0].original == "HeroNameEx");
+    CHECK(prot.value().spans[1].original == "QUEST_KEY_499");
+    CHECK(elapsed_ms < 1000);
+
+    auto restored = protector.restore(prot.value().text, prot.value().spans);
+    CHECK(restored && restored.value() == input);
+}
+
+void glossary_greek_romanian_vietnamese_case_folding() {
+    // Regression for AUD-11 #3: case-insensitive folding for Greek, Romanian, and Vietnamese.
+    Glossary g({"el", "en"});
+    CHECK(g.add_rule("Αθήνα", "Athens", false, true));
+    CHECK(g.add_rule("Știință", "Science", false, true));
+    CHECK(g.add_rule("Việt", "Viet", false, true));
+
+    auto masked = g.apply_before_translation("αθήνα, știință, VIỆT");
+    CHECK(masked && masked.value().replacements.size() == 3);
+    auto restored = g.restore_after_translation(masked.value().text, masked.value().replacements);
+    CHECK(restored && restored.value() == "Athens, Science, Viet");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -482,6 +565,12 @@ int main(int argc, char** argv) {
         {"placeholder_html_adversarial_linear_time", placeholder_html_adversarial_linear_time},
         {"glossary_many_placeholders_linear_time", glossary_many_placeholders_linear_time},
         {"glossary_nfd_combining_whole_word", glossary_nfd_combining_whole_word},
+        {"placeholder_and_glossary_prefix_adjacent_no_corruption",
+         placeholder_and_glossary_prefix_adjacent_no_corruption},
+        {"placeholder_many_custom_literals_linear_time",
+         placeholder_many_custom_literals_linear_time},
+        {"glossary_greek_romanian_vietnamese_case_folding",
+         glossary_greek_romanian_vietnamese_case_folding},
     };
     if (argc != 2) {
         return 2;
