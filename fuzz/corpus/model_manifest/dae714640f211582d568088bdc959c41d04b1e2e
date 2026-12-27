@@ -1,6 +1,0 @@
-[model.utf8]
-engine = bergamot
-version = 1
-parsi = en->pl
-model = żółć/model.bin
-vocab = żółć/vocannnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.spm/

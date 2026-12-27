@@ -1,0 +1,8 @@
+[model.enp-l]
+engine = bergamot
+version =ot
+version = 1.2l]
+engine = berg en-pl/model.bincab = en-pl/vocab.spm
+sho{tlikt = en-pl/lex.bin
+max_concurrency = 2
+max_input_bytes = 4096

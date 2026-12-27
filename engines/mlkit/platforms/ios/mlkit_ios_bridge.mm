@@ -118,8 +118,21 @@ MLKTranslateLanguage resolve_mlkit_language(const char* raw_code) {
         const NSRange next_dash = [rest rangeOfString:@"-"];
         NSString* second =
             (next_dash.location == NSNotFound) ? rest : [rest substringToIndex:next_dash.location];
-        // Strip region subtags (2 letters or 3 digits); do NOT silently strip 4-letter scripts.
-        if (second.length == 2 || second.length == 3) {
+        // Strip region subtags (2 ASCII letters or 3 UN M.49 digits); do NOT silently strip
+        // 4-letter scripts (e.g. zh-Hant) or 3-letter extlangs (e.g. zh-yue).
+        bool is_region = false;
+        if (second.length == 2) {
+            const unichar c0 = [second characterAtIndex:0];
+            const unichar c1 = [second characterAtIndex:1];
+            is_region = (c0 >= 'a' && c0 <= 'z') && (c1 >= 'a' && c1 <= 'z');
+        } else if (second.length == 3) {
+            const unichar c0 = [second characterAtIndex:0];
+            const unichar c1 = [second characterAtIndex:1];
+            const unichar c2 = [second characterAtIndex:2];
+            is_region =
+                (c0 >= '0' && c0 <= '9') && (c1 >= '0' && c1 <= '9') && (c2 >= '0' && c2 <= '9');
+        }
+        if (is_region) {
             return [all member:base];
         }
     }

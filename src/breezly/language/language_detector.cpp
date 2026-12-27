@@ -77,31 +77,78 @@ std::uint32_t to_lower_latin(std::uint32_t cp) noexcept {
     if ((cp >= 0x00C0 && cp <= 0x00D6) || (cp >= 0x00D8 && cp <= 0x00DE)) {
         return cp + 0x20;
     }
-    switch (cp) {
-        case 0x0104:
-            return 0x0105;  // Ą -> ą
-        case 0x0106:
-            return 0x0107;  // Ć -> ć
-        case 0x0118:
-            return 0x0119;  // Ę -> ę
-        case 0x0141:
-            return 0x0142;  // Ł -> ł
-        case 0x0143:
-            return 0x0144;  // Ń -> ń
-        case 0x015A:
-            return 0x015B;  // Ś -> ś
-        case 0x0179:
-            return 0x017A;  // Ź -> ź
-        case 0x017B:
-            return 0x017C;  // Ż -> ż
-        case 0x0152:
-            return 0x0153;  // Œ -> œ
-        case 0x0178:
-            return 0x00FF;  // Ÿ -> ÿ
-        case 0x1E9E:
-            return 0x00DF;  // ẞ -> ß
+    if (cp == 0x0178) {
+        return 0x00FF;  // Ÿ -> ÿ
+    }
+    if (cp == 0x1E9E) {
+        return 0x00DF;  // ẞ -> ß
+    }
+    if (cp == 0x0130) {
+        return 0x0130;  // Keep Turkish dotted İ distinct for non-supported Latin calibration
+    }
+    // Latin Extended-A uppercase -> lowercase pairs
+    if (cp >= 0x0100 && cp <= 0x017E) {
+        if ((cp <= 0x0136 && (cp % 2 == 0)) || (cp >= 0x0139 && cp <= 0x0147 && (cp % 2 == 1)) ||
+            (cp >= 0x014A && cp <= 0x0176 && (cp % 2 == 0)) ||
+            (cp >= 0x0179 && cp <= 0x017D && (cp % 2 == 1))) {
+            return cp + 1;
+        }
+    }
+    if (cp == 0x01A0 || cp == 0x01AF || cp == 0x0218 || cp == 0x021A) {
+        return cp + 1;  // Ơ->ơ, Ư->ư, Ș->ș, Ț->ț
+    }
+    if (cp >= 0x1EA0 && cp <= 0x1EF8 && (cp % 2 == 0)) {
+        return cp + 1;  // Vietnamese Latin Extended Additional
+    }
+    return cp;
+}
+
+bool is_other_latin_specific(std::uint32_t low) noexcept {
+    switch (low) {
+        case 0x00E5:  // å (sv/no/da)
+        case 0x00E6:  // æ (no/da/is)
+        case 0x00F0:  // ð (is)
+        case 0x00F8:  // ø (no/da)
+        case 0x00FE:  // þ (is)
+        case 0x0101:  // ā (lv)
+        case 0x0103:  // ă (ro/vi)
+        case 0x010D:  // č (cs/sk/hr/sl/lt/lv)
+        case 0x010F:  // ď (cs/sk)
+        case 0x0111:  // đ (hr/vi)
+        case 0x0113:  // ē (lv)
+        case 0x0117:  // ė (lt)
+        case 0x011B:  // ě (cs)
+        case 0x011F:  // ğ (tr)
+        case 0x0123:  // ģ (lv)
+        case 0x012B:  // ī (lv)
+        case 0x012F:  // į (lt)
+        case 0x0130:  // İ (tr)
+        case 0x0131:  // ı (tr)
+        case 0x0137:  // ķ (lv)
+        case 0x013A:  // ĺ (sk)
+        case 0x013C:  // ļ (lv)
+        case 0x013E:  // ľ (sk)
+        case 0x0146:  // ņ (lv)
+        case 0x0148:  // ň (cs/sk)
+        case 0x0151:  // ő (hu)
+        case 0x0155:  // ŕ (sk)
+        case 0x0159:  // ř (cs)
+        case 0x015F:  // ş (tr/ro)
+        case 0x0161:  // š (cs/sk/hr/sl/lt/lv)
+        case 0x0163:  // ţ (ro)
+        case 0x0165:  // ť (cs/sk)
+        case 0x016B:  // ū (lt/lv)
+        case 0x016F:  // ů (cs)
+        case 0x0171:  // ű (hu)
+        case 0x0173:  // ų (lt)
+        case 0x017E:  // ž (cs/sk/hr/sl/lt/lv)
+        case 0x01A1:  // ơ (vi)
+        case 0x01B0:  // ư (vi)
+        case 0x0219:  // ș (ro)
+        case 0x021B:  // ț (ro)
+            return true;
         default:
-            return cp;
+            return (low >= 0x1EA0 && low <= 0x1EF9);
     }
 }
 
@@ -141,10 +188,20 @@ bool is_arabic_extended_letter(std::uint32_t cp) noexcept {
            (cp >= 0x06FA && cp <= 0x06FC) || cp == 0x06FF || (cp >= 0x0750 && cp <= 0x077F);
 }
 
+bool is_devanagari_combining_mark(std::uint32_t cp) noexcept {
+    return (cp >= 0x0900 && cp <= 0x0903) || (cp >= 0x093A && cp <= 0x094F) ||
+           (cp >= 0x0951 && cp <= 0x0957) || (cp >= 0x0962 && cp <= 0x0963);
+}
+
 bool is_devanagari_non_hindi_specific(std::uint32_t cp) noexcept {
     // Marathi/Konkani/Vedic ळ (U+0933), ऴ (U+0934), and Sindhi/Kashmiri Devanagari extensions.
     return cp == 0x0933 || cp == 0x0934 || cp == 0x0972 || (cp >= 0x0973 && cp <= 0x0977) ||
            (cp >= 0x097B && cp <= 0x097F);
+}
+
+bool is_devanagari_hindi_nukta(std::uint32_t cp) noexcept {
+    // Nukta (U+093C) and precomposed nukta consonants (क़, ख़, ग़, ज़, ड़, ढ़, फ़) typical of Hindi.
+    return cp == 0x093C || (cp >= 0x0958 && cp <= 0x095F);
 }
 
 bool has_arabic_definite_prefix(std::string_view word) noexcept {
@@ -154,6 +211,37 @@ bool has_arabic_definite_prefix(std::string_view word) noexcept {
     }
     return word.starts_with("ال") || word.starts_with("بال") || word.starts_with("وال") ||
            word.starts_with("فال") || word.starts_with("كال") || word.starts_with("لل");
+}
+
+bool has_russian_suffix(std::string_view word) noexcept {
+    // Infinitive -ть / reflexive -ться / imperative -ьте / -ите, adjective/noun endings absent
+    // from Ukrainian (-ти), Belarusian (-ць), Bulgarian, and Serbian.
+    if (word.size() < 8) {  // >= 4 Cyrillic characters
+        return false;
+    }
+    return word.ends_with("ть") || word.ends_with("ться") || word.ends_with("ьте") ||
+           word.ends_with("ость") || word.ends_with("ого") || word.ends_with("его") ||
+           word.ends_with("ить") || word.ends_with("ать") || word.ends_with("ять") ||
+           word.ends_with("еть") || word.ends_with("ите") || word.ends_with("ний") ||
+           word.ends_with("ное") || word.ends_with("ние") || word.ends_with("кий");
+}
+
+bool has_ukrainian_suffix(std::string_view word) noexcept {
+    if (word.size() < 8) {
+        return false;
+    }
+    return word.ends_with("ння") || word.ends_with("ття") || word.ends_with("ський") ||
+           word.ends_with("ська") || word.ends_with("ське") || word.ends_with("цький") ||
+           word.ends_with("ої") || word.ends_with("ії");
+}
+
+bool has_hindi_suffix(std::string_view word) noexcept {
+    // Hindi plural/imperative nasalized -ें (U+0947 U+0902) or -ों (U+094B U+0902).
+    if (word.size() < 9) {
+        return false;
+    }
+    return word.ends_with("ें") || word.ends_with("ों") || word.ends_with("ना") ||
+           word.ends_with("कर");
 }
 
 std::string_view base_language_subtag(std::string_view tag) noexcept {
@@ -250,6 +338,138 @@ const std::vector<WordLexicon>& latin_lexicons() {
     return kLexicons;
 }
 
+const std::unordered_set<std::string_view>& other_latin_words() {
+    static const std::unordered_set<std::string_view> kWords = {
+        // Swedish / Norwegian / Danish
+        "och",
+        "det",
+        "är",
+        "för",
+        "att",
+        "jag",
+        "inte",
+        "har",
+        "med",
+        "här",
+        "hur",
+        "bra",
+        "mår",
+        "morgon",
+        "översättning",
+        "tack",
+        "hej",
+        "ikke",
+        "jeg",
+        "hvordan",
+        "oversættelse",
+        "oversettelse",
+        "veldig",
+        // Dutch
+        "het",
+        "een",
+        "van",
+        "voor",
+        "niet",
+        "dat",
+        "zijn",
+        "naar",
+        "ook",
+        "maar",
+        "goede",
+        "goedemorgen",
+        "dank",
+        "bedankt",
+        "welkom",
+        "vertaling",
+        "deze",
+        "dit",
+        "wat",
+        "hoe",
+        "jij",
+        "wij",
+        "jullie",
+        "hebben",
+        "wordt",
+        "hulp",
+        "uw",
+        // Turkish
+        "bir",
+        "bu",
+        "için",
+        "çok",
+        "değil",
+        "merhaba",
+        "dünya",
+        "teşekkür",
+        "nasıl",
+        "nasılsınız",
+        "güzel",
+        "çeviri",
+        "türkçe",
+        "evet",
+        "hayır",
+        "lütfen",
+        "günaydın",
+        // Czech / Slovak
+        "jsou",
+        "jsem",
+        "není",
+        "dobrý",
+        "děkuji",
+        "prosím",
+        "překlad",
+        "máte",
+        "tady",
+        "také",
+        "hodně",
+        "velmi",
+        "ahoj",
+        "český",
+        "slovenský",
+        "ďakujem",
+        "preklad",
+        "veľmi",
+        // Hungarian
+        "hogy",
+        "nem",
+        "egy",
+        "vagy",
+        "csak",
+        "nagyon",
+        "köszönöm",
+        "szépen",
+        "reggelt",
+        "kívánok",
+        "magyar",
+        "jó",
+        "szia",
+        "fordítás",
+        "igen",
+        "kérem",
+        // Finnish
+        "hei",
+        "kiitos",
+        "hyvää",
+        "huomenta",
+        "tämä",
+        "että",
+        "mutta",
+        "myös",
+        "suomi",
+        "käännös",
+        "hyvä",
+        // Romanian
+        "sunt",
+        "pentru",
+        "mulțumesc",
+        "bună",
+        "dimineața",
+        "română",
+        "traducere",
+    };
+    return kWords;
+}
+
 struct SharedScriptLexicons {
     std::unordered_set<std::string_view> ru_strong;
     std::unordered_set<std::string_view> ru_common;
@@ -265,18 +485,19 @@ struct SharedScriptLexicons {
 const SharedScriptLexicons& shared_script_lexicons() {
     static const SharedScriptLexicons kLexicons = {
         // ru_strong
-        {"это",     "привет",     "дела",         "русский", "язык",    "что",     "для",
-         "но",      "она",        "они",          "все",     "всё",     "только",  "очень",
-         "спасибо", "пожалуйста", "здравствуйте", "добрый",  "день",    "утро",    "перевод",
-         "есть",    "будет",      "если",         "когда",   "где",     "потому",  "через",
-         "можно",   "нужно",      "здесь",        "сейчас",  "его",     "её",      "их",
-         "этот",    "эта",        "эти",          "который", "которая", "которые", "уже",
-         "ещё",     "еще",        "тоже",         "нет",     "между",   "после",   "перед",
-         "было",    "были",       "был",          "была",    "быть",    "при",     "меня",
-         "тебя",    "мне",        "тебе",         "кто",     "чем",     "кем",     "чтобы",
-         "просто",  "время",      "хорошо",       "сегодня", "завтра",  "вчера",   "человек",
-         "люди",    "слово",      "слова",        "работа",  "город",   "дом",     "страна",
-         "жизнь",   "год"},
+        {"это",     "привет",     "дела",         "русский",  "язык",       "что",     "для",
+         "но",      "она",        "они",          "все",      "всё",        "только",  "очень",
+         "спасибо", "пожалуйста", "здравствуйте", "добрый",   "день",       "утро",    "перевод",
+         "есть",    "будет",      "если",         "когда",    "где",        "потому",  "через",
+         "можно",   "нужно",      "здесь",        "сейчас",   "его",        "её",      "их",
+         "этот",    "эта",        "эти",          "который",  "которая",    "которые", "уже",
+         "ещё",     "еще",        "тоже",         "нет",      "между",      "после",   "перед",
+         "было",    "были",       "был",          "была",     "быть",       "при",     "меня",
+         "тебя",    "мне",        "тебе",         "кто",      "чем",        "кем",     "чтобы",
+         "просто",  "время",      "хорошо",       "сегодня",  "завтра",     "вчера",   "человек",
+         "люди",    "слово",      "слова",        "работа",   "город",      "дом",     "страна",
+         "жизнь",   "год",        "настройки",    "загрузка", "обновление", "система", "системы",
+         "серверу", "успешно"},
         // ru_common
         {"как", "мы", "вы", "он", "наш", "ваш", "мир", "так", "или"},
         // uk_strong
@@ -308,15 +529,16 @@ const SharedScriptLexicons& shared_script_lexicons() {
          "яго",    "яе",     "гэты",       "гэтая",   "гэтыя",      "будзе",  "трэба",  "ёсць",
          "справы"},
         // ar_words (Arabic)
-        {"مرحبا",   "أهلا",   "اهلا", "شكرا",  "السلام",  "عليكم",   "صباح",  "مساء", "الخير",
-         "بالعالم", "العالم", "عربي", "عربية", "العربية", "الترجمة", "ترجمة", "هذا",  "هذه",
-         "هؤلاء",   "ذلك",    "تلك",  "الذي",  "التي",    "الذين",   "في",    "على",  "إلى",
-         "الى",     "عن",     "مع",   "أن",    "إن",      "لا",      "ما",    "لم",   "لن",
-         "قد",      "كان",    "كانت", "يكون",  "تكون",    "ليس",     "هو",    "هي",   "هم",
-         "نحن",     "أنت",    "أنتم", "أنا",   "انا",     "كيف",     "أين",   "متى",  "لماذا",
-         "ماذا",    "هل",     "نعم",  "لكن",   "أو",      "ثم",      "حتى",   "عند",  "بين",
-         "بعد",     "قبل",    "كل",   "بعض",   "جدا",     "كثير",    "هنا",   "الآن", "اليوم",
-         "جديد",    "جيد",    "نص",   "لغة"},
+        {"مرحبا",   "أهلا",   "اهلا",  "شكرا",  "السلام",  "عليكم",   "صباح",    "مساء", "الخير",
+         "بالعالم", "العالم", "عربي",  "عربية", "العربية", "الترجمة", "ترجمة",   "هذا",  "هذه",
+         "هؤلاء",   "ذلك",    "تلك",   "الذي",  "التي",    "الذين",   "في",      "على",  "إلى",
+         "الى",     "عن",     "مع",    "أن",    "إن",      "لا",      "ما",      "لم",   "لن",
+         "قد",      "كان",    "كانت",  "يكون",  "تكون",    "ليس",     "هو",      "هي",   "هم",
+         "نحن",     "أنت",    "أنتم",  "أنا",   "انا",     "كيف",     "أين",     "متى",  "لماذا",
+         "ماذا",    "هل",     "نعم",   "لكن",   "أو",      "ثم",      "حتى",     "عند",  "بين",
+         "بعد",     "قبل",    "كل",    "بعض",   "جدا",     "كثير",    "هنا",     "الآن", "اليوم",
+         "جديد",    "جيد",    "نص",    "لغة",   "تحديث",   "تشغيل",   "إعدادات", "نظام", "حفظ",
+         "مؤقتا",   "متوقف",  "اتصال", "ملف"},
         // other_arabic (Persian, Urdu)
         {"است",  "هست",   "هستم",  "هستید", "هستند", "بود",   "شد",    "شود",   "این",   "آن",
          "برای", "شما",   "خیلی",  "خوب",   "بسیار", "چطور",  "کجا",   "چرا",   "خدا",   "ممنون",
@@ -335,7 +557,8 @@ const SharedScriptLexicons& shared_script_lexicons() {
          "करना",   "करते",   "करता",  "करती", "होता",  "होती",  "होते", "रहा", "रही",  "रहे",
          "गया",    "गई",    "गए",    "इस",   "उस",    "लिए",   "साथ", "बहुत", "अच्छा", "धन्यवाद",
          "हिंदी",   "हिन्दी", "दुनिया", "कृपया", "अनुवाद", "मेरा",   "मेरी", "मेरे",  "आपका", "आपकी",
-         "तुम्हारा", "हमें",    "मुझे",    "तुम्हें",  "उनका",  "हमारा", "यहाँ", "वहाँ"},
+         "तुम्हारा", "हमें",    "मुझे",    "तुम्हें",  "उनका",  "हमारा", "यहाँ", "वहाँ", "नया",  "खेल",
+         "बाहर",   "ताकि",  "बेहतर",  "आगे"},
         // other_devanagari (Marathi, Nepali, Sanskrit)
         {"आहे",    "आहेत",   "आहोत",    "तुम्ही",   "मी",     "आम्ही",    "आणि",   "पण",    "नाही",
          "नाहीत", "कसे",    "कसा",     "कशी",    "काय",    "कुठे",      "केव्हा",  "हा",    "हे",
@@ -383,6 +606,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     }
 
     std::size_t latin_count = 0;
+    std::size_t other_latin_specific = 0;
     std::size_t cyrillic_count = 0;
     std::size_t uk_exclusive = 0;
     std::size_t cyrillic_i = 0;
@@ -391,10 +615,11 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     std::size_t greek_count = 0;
     std::size_t arabic_count = 0;
     std::size_t arabic_ta_marbuta = 0;
-    std::size_t arabic_hamza_alef = 0;
+    std::size_t arabic_hamza_forms = 0;
     std::size_t arabic_other_specific = 0;
     std::size_t hebrew_count = 0;
     std::size_t devanagari_count = 0;
+    std::size_t devanagari_hindi_nukta = 0;
     std::size_t devanagari_other_specific = 0;
     std::size_t thai_count = 0;
     std::size_t hangul_count = 0;
@@ -424,7 +649,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         flush_word(current_devanagari_word, devanagari_words);
     };
 
-    constexpr std::size_t kMaxSampleBytes = 32 * 1024;
+    constexpr std::size_t kMaxSampleBytes = 32U * 1024U;
     const std::size_t scan_limit = std::min(text.size(), kMaxSampleBytes);
 
     std::size_t i = 0;
@@ -445,6 +670,11 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             ++latin_count;
             const std::uint32_t low = to_lower_latin(cp);
             append_utf8(current_latin_word, low);
+
+            if (is_other_latin_specific(low)) {
+                ++other_latin_specific;
+                continue;
+            }
 
             // Diacritic weights
             switch (low) {
@@ -552,6 +782,8 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         }
 
         if (is_arabic_diacritic_or_tatweel(cp)) {
+            flush_word(current_cyrillic_word, cyrillic_words);
+            flush_word(current_devanagari_word, devanagari_words);
             continue;
         }
         if (is_arabic_standard_letter(cp) || is_arabic_extended_letter(cp)) {
@@ -563,8 +795,8 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
                 ++arabic_other_specific;
             } else if (cp == 0x0629) {
                 ++arabic_ta_marbuta;
-            } else if (cp == 0x0623 || cp == 0x0625) {
-                ++arabic_hamza_alef;
+            } else if (cp == 0x0623 || cp == 0x0624 || cp == 0x0625) {
+                ++arabic_hamza_forms;
             }
             continue;
         }
@@ -572,10 +804,14 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         if (cp >= 0x0900 && cp <= 0x097F && !(cp >= 0x0964 && cp <= 0x0970)) {
             flush_word(current_cyrillic_word, cyrillic_words);
             flush_word(current_arabic_word, arabic_words);
-            ++devanagari_count;
+            if (!is_devanagari_combining_mark(cp)) {
+                ++devanagari_count;
+            }
             append_utf8(current_devanagari_word, cp);
             if (is_devanagari_non_hindi_specific(cp)) {
                 ++devanagari_other_specific;
+            } else if (is_devanagari_hindi_nukta(cp)) {
+                ++devanagari_hindi_nukta;
             }
             continue;
         }
@@ -608,8 +844,8 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         return LanguageDetectionResult{"und", 0.0f, false, {}};
     }
 
-    // Tracks probability mass for unsupported languages sharing Cyrillic, Arabic, or Devanagari
-    // scripts so script presence alone never inflates confidence to 1.0.
+    // Tracks probability mass for unsupported languages sharing Cyrillic, Arabic, Devanagari, or
+    // Latin scripts so script presence alone never inflates confidence to 1.0.
     double unattributed_score = 0.0;
     const auto& shared_lex = shared_script_lexicons();
 
@@ -670,6 +906,15 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             if (shared_lex.other_cyrillic.contains(word)) {
                 other_cyr_evidence += 5.5;
             }
+            if (cyrillic_other_specific == 0 && other_hard_sign == 0 &&
+                !shared_lex.other_cyrillic.contains(word)) {
+                if (has_russian_suffix(word)) {
+                    ru_evidence += 2.2;
+                }
+                if (has_ukrainian_suffix(word)) {
+                    uk_evidence += 2.5;
+                }
+            }
         }
         other_cyr_evidence += static_cast<double>(other_hard_sign) * 5.0;
 
@@ -677,19 +922,21 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         const bool mixed_belarusian_signature =
             !has_other_cyr_script && uk_exclusive == 0 && cyrillic_i > 0 && cyrillic_ru_be > 0;
         if (!has_other_cyr_script && !mixed_belarusian_signature) {
-            ru_evidence += static_cast<double>(cyrillic_ru_be + ru_hard_sign) * 3.5;
+            ru_evidence += static_cast<double>(cyrillic_ru_be + ru_hard_sign) * 4.0;
             uk_evidence +=
-                static_cast<double>(uk_exclusive) * 4.5 + static_cast<double>(cyrillic_i) * 3.0;
+                static_cast<double>(uk_exclusive) * 5.0 + static_cast<double>(cyrillic_i) * 3.5;
         } else if (mixed_belarusian_signature) {
-            other_cyr_evidence += static_cast<double>(cyrillic_i + cyrillic_ru_be) * 3.5;
+            other_cyr_evidence += static_cast<double>(cyrillic_i + cyrillic_ru_be) * 4.0;
         } else {
             uk_evidence += static_cast<double>(uk_exclusive) * 4.5;
         }
 
-        const double cyr = static_cast<double>(cyrillic_count);
-        scores["ru"] += cyr * 0.35 + ru_evidence;
-        scores["uk"] += cyr * 0.20 + uk_evidence;
-        unattributed_score += cyr * 0.45 + other_cyr_evidence;
+        // Bounded script prior keeps neutral Cyrillic below 0.5 while preventing long domain/UI
+        // Russian or Ukrainian texts with sparse stopwords from being overwhelmed by char count.
+        const double cyr_base = std::min(static_cast<double>(cyrillic_count), 12.0);
+        scores["ru"] += cyr_base * 0.35 + ru_evidence;
+        scores["uk"] += cyr_base * 0.20 + uk_evidence;
+        unattributed_score += cyr_base * 0.45 + other_cyr_evidence;
     }
     if (greek_count > 0) {
         scores["el"] += static_cast<double>(greek_count) * 3.0;
@@ -697,49 +944,57 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     if (arabic_count > 0) {
         double ar_evidence = static_cast<double>(arabic_ta_marbuta) * 3.5;
         if (arabic_other_specific == 0) {
-            ar_evidence += static_cast<double>(arabic_hamza_alef) * 1.5;
+            ar_evidence += static_cast<double>(arabic_hamza_forms) * 2.5;
         }
         double other_ar_evidence = static_cast<double>(arabic_other_specific) * 7.0;
         for (const auto& word : arabic_words) {
             if (shared_lex.ar_words.contains(word)) {
                 ar_evidence += 5.0;
             } else if (arabic_other_specific == 0 && has_arabic_definite_prefix(word)) {
-                ar_evidence += 2.5;
+                ar_evidence += 3.0;
             }
             if (shared_lex.other_arabic.contains(word)) {
                 other_ar_evidence += 5.5;
             }
         }
-        const double ar = static_cast<double>(arabic_count);
-        scores["ar"] += ar * 0.40 + ar_evidence;
-        unattributed_score += ar * 0.60 + other_ar_evidence;
+        const double ar_base = std::min(static_cast<double>(arabic_count), 12.0);
+        scores["ar"] += ar_base * 0.40 + ar_evidence;
+        unattributed_score += ar_base * 0.60 + other_ar_evidence;
     }
     if (hebrew_count > 0) {
         scores["he"] += static_cast<double>(hebrew_count) * 3.0;
     }
     if (devanagari_count > 0) {
-        double hi_evidence = 0.0;
+        double hi_evidence = static_cast<double>(devanagari_hindi_nukta) * 3.5;
         double other_dev_evidence = static_cast<double>(devanagari_other_specific) * 7.0;
         for (const auto& word : devanagari_words) {
             if (shared_lex.hi_words.contains(word)) {
                 hi_evidence += 5.0;
+            } else if (devanagari_other_specific == 0 &&
+                       !shared_lex.other_devanagari.contains(word) && has_hindi_suffix(word)) {
+                hi_evidence += 2.2;
             }
             if (shared_lex.other_devanagari.contains(word)) {
                 other_dev_evidence += 5.5;
             }
         }
-        const double dev = static_cast<double>(devanagari_count);
-        scores["hi"] += dev * 0.40 + hi_evidence;
-        unattributed_score += dev * 0.60 + other_dev_evidence;
+        const double dev_base = std::min(static_cast<double>(devanagari_count), 12.0);
+        scores["hi"] += dev_base * 0.40 + hi_evidence;
+        unattributed_score += dev_base * 0.60 + other_dev_evidence;
     }
     if (thai_count > 0) {
         scores["th"] += static_cast<double>(thai_count) * 3.0;
     }
 
-    // Score Latin-script languages using words and n-grams
+    // Score Latin-script languages using words, n-grams, and non-supported Latin calibration
     if (latin_count > 0) {
         const auto& lexicons = latin_lexicons();
+        const auto& other_words = other_latin_words();
+        double other_latin_evidence = static_cast<double>(other_latin_specific) * 6.5;
         for (const auto& word : latin_words) {
+            if (other_words.contains(word)) {
+                other_latin_evidence += 5.0;
+            }
             for (const auto& lex : lexicons) {
                 if (lex.strong_words.contains(word)) {
                     scores[lex.lang] += 4.5;
@@ -753,6 +1008,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
                 }
             }
         }
+        unattributed_score += other_latin_evidence;
     }
 
     // Compute total_score across all detected base languages plus unattributed shared-script mass

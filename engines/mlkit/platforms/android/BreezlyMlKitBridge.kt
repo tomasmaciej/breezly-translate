@@ -44,6 +44,7 @@ class BreezlyMlKitBridge(
         const val STATUS_ERROR = -1
         const val STATUS_CANCELLED = -3
         private const val MAX_EARLY_CANCEL_ENTRIES = 1024
+        private const val MAX_FINISHED_OP_ENTRIES = 4096
     }
 
     private class CachedTranslator(val src: String, val dst: String, val client: Translator) {
@@ -56,7 +57,7 @@ class BreezlyMlKitBridge(
         @Volatile var cancelled: Boolean = false
         @Volatile var completed: Boolean = false
         var value: Any? = null
-        var failure: Exception? = null
+        var failure: Throwable? = null
     }
 
     private val modelManager: RemoteModelManager = RemoteModelManager.getInstance()
@@ -70,6 +71,7 @@ class BreezlyMlKitBridge(
     // Active cancellable operations keyed by JNI opId under opsLock (never nested with stateLock).
     private val activeOps: MutableMap<Long, PendingOperation> = HashMap()
     private val earlyCancelledOps: LinkedHashSet<Long> = LinkedHashSet()
+    private val finishedOps: LinkedHashSet<Long> = LinkedHashSet()
     private val cacheCapacity = maxCachedTranslators.coerceAtLeast(1)
     private val downloadTimeoutSec = downloadTimeoutSeconds.coerceAtLeast(1L)
     private val translateTimeoutSec = translateTimeoutSeconds.coerceAtLeast(1L)
@@ -89,11 +91,21 @@ class BreezlyMlKitBridge(
         }
     }
 
+    private fun isRegionSubtag(subtag: String): Boolean {
+        if (subtag.length == 2) {
+            return subtag[0] in 'a'..'z' && subtag[1] in 'a'..'z'
+        }
+        if (subtag.length == 3) {
+            return subtag[0] in '0'..'9' && subtag[1] in '0'..'9' && subtag[2] in '0'..'9'
+        }
+        return false
+    }
+
     /**
      * Resolves a Breezly BCP-47 language tag (e.g. "en", "pl", "en-US", "zh-Hans") to a Google ML
-     * Kit TranslateLanguage constant. Strips region subtags (2-letter / 3-digit) and maps
-     * "zh-Hans" to Simplified Chinese ("zh"), without silently downgrading distinct 4-letter
-     * scripts such as "zh-Hant".
+     * Kit TranslateLanguage constant. Strips region subtags (2 ASCII letters or 3 UN M.49 digits)
+     * and maps "zh-Hans" to Simplified Chinese ("zh"), without silently downgrading distinct
+     * scripts (e.g. "zh-Hant") or extlang subtags (e.g. "zh-yue").
      */
     private fun resolveLanguage(tag: String): String? {
         if (tag.isEmpty()) return null
@@ -106,7 +118,7 @@ class BreezlyMlKitBridge(
             return TranslateLanguage.CHINESE
         }
         val parts = lower.split('-')
-        if (parts.size >= 2 && (parts[1].length == 2 || parts[1].length == 3)) {
+        if (parts.size >= 2 && isRegionSubtag(parts[1])) {
             return TranslateLanguage.fromLanguageTag(parts[0])
         }
         return null
@@ -139,7 +151,7 @@ class BreezlyMlKitBridge(
         )
     }
 
-    private fun acquireTranslator(src: String, dst: String): CachedTranslator? {
+    private fun acquireTranslator(src: String, dst: String, trackDownload: Boolean = false): CachedTranslator? {
         val key = "$src->$dst"
         var evictedToClose: Translator? = null
         val acquired: CachedTranslator? = synchronized(stateLock) {
@@ -151,6 +163,10 @@ class BreezlyMlKitBridge(
                 existing.inFlight += 1
                 adjustInFlightLocked(src, +1)
                 adjustInFlightLocked(dst, +1)
+                if (trackDownload) {
+                    markLanguageDownloadDeltaLocked(src, +1)
+                    markLanguageDownloadDeltaLocked(dst, +1)
+                }
                 return@synchronized existing
             }
             val options = TranslatorOptions.Builder()
@@ -161,6 +177,10 @@ class BreezlyMlKitBridge(
             entry.inFlight = 1
             adjustInFlightLocked(src, +1)
             adjustInFlightLocked(dst, +1)
+            if (trackDownload) {
+                markLanguageDownloadDeltaLocked(src, +1)
+                markLanguageDownloadDeltaLocked(dst, +1)
+            }
             translatorCache[key] = entry
             if (translatorCache.size > cacheCapacity) {
                 val eldestIt = translatorCache.entries.iterator()
@@ -179,9 +199,13 @@ class BreezlyMlKitBridge(
         return acquired
     }
 
-    private fun releaseTranslator(entry: CachedTranslator) {
+    private fun releaseTranslator(entry: CachedTranslator, releaseDownload: Boolean = false) {
         var shouldClose = false
         synchronized(stateLock) {
+            if (releaseDownload) {
+                markLanguageDownloadDeltaLocked(entry.src, -1)
+                markLanguageDownloadDeltaLocked(entry.dst, -1)
+            }
             entry.inFlight -= 1
             adjustInFlightLocked(entry.src, -1)
             adjustInFlightLocked(entry.dst, -1)
@@ -204,6 +228,17 @@ class BreezlyMlKitBridge(
         }
     }
 
+    private fun recordFinishedLocked(opId: Long) {
+        finishedOps.add(opId)
+        if (finishedOps.size > MAX_FINISHED_OP_ENTRIES) {
+            val it = finishedOps.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            }
+        }
+    }
+
     private fun registerOperation(opId: Long): PendingOperation? {
         val op = PendingOperation()
         if (opId == 0L) {
@@ -211,6 +246,7 @@ class BreezlyMlKitBridge(
         }
         synchronized(opsLock) {
             if (closed || earlyCancelledOps.remove(opId)) {
+                recordFinishedLocked(opId)
                 return null
             }
             activeOps[opId] = op
@@ -222,6 +258,7 @@ class BreezlyMlKitBridge(
         if (opId == 0L) return
         synchronized(opsLock) {
             activeOps.remove(opId)
+            recordFinishedLocked(opId)
         }
     }
 
@@ -233,7 +270,7 @@ class BreezlyMlKitBridge(
             if (op != null) {
                 op.cancelled = true
                 op.latch.countDown()
-            } else if (!closed) {
+            } else if (!closed && !finishedOps.contains(opId)) {
                 earlyCancelledOps.add(opId)
                 if (earlyCancelledOps.size > MAX_EARLY_CANCEL_ENTRIES) {
                     val it = earlyCancelledOps.iterator()
@@ -295,36 +332,34 @@ class BreezlyMlKitBridge(
         val src = resolveLanguage(sourceLang) ?: return STATUS_ERROR
         val dst = resolveLanguage(targetLang) ?: return STATUS_ERROR
         if (src == dst) return STATUS_ERROR
-        val op = registerOperation(opId) ?: return if (closed) STATUS_ERROR else STATUS_CANCELLED
-        val entry = acquireTranslator(src, dst)
-        if (entry == null) {
-            unregisterOperation(opId)
+
+        val conditions = try {
+            val builder = DownloadConditions.Builder()
+            if (requireWifi) {
+                builder.requireWifi()
+            }
+            builder.build()
+        } catch (_: Throwable) {
             return STATUS_ERROR
         }
 
-        val conditionsBuilder = DownloadConditions.Builder()
-        if (requireWifi) {
-            conditionsBuilder.requireWifi()
-        }
-        val conditions = conditionsBuilder.build()
-
-        synchronized(stateLock) {
-            markLanguageDownloadDeltaLocked(src, +1)
-            markLanguageDownloadDeltaLocked(dst, +1)
-        }
+        val op = registerOperation(opId) ?: return if (closed) STATUS_ERROR else STATUS_CANCELLED
+        var entry: CachedTranslator? = null
         val released = AtomicBoolean(false)
         val releaseOnce = {
             if (released.compareAndSet(false, true)) {
-                synchronized(stateLock) {
-                    markLanguageDownloadDeltaLocked(src, -1)
-                    markLanguageDownloadDeltaLocked(dst, -1)
-                }
-                releaseTranslator(entry)
+                entry?.let { releaseTranslator(it, releaseDownload = true) }
             }
         }
 
+        var listenerAttached = false
         return try {
-            val task = entry.client.downloadModelIfNeeded(conditions)
+            entry = acquireTranslator(src, dst, trackDownload = true)
+            val acquired = entry ?: return STATUS_ERROR
+            if (closed || op.cancelled) {
+                return if (op.cancelled) STATUS_CANCELLED else STATUS_ERROR
+            }
+            val task = acquired.client.downloadModelIfNeeded(conditions)
             task.addOnCompleteListener(directExecutor) { completedTask ->
                 try {
                     if (completedTask.isCanceled) {
@@ -338,6 +373,7 @@ class BreezlyMlKitBridge(
                     op.latch.countDown()
                 }
             }
+            listenerAttached = true
             val signaled = op.latch.await(downloadTimeoutSec, TimeUnit.SECONDS)
             when {
                 op.cancelled -> STATUS_CANCELLED
@@ -347,10 +383,12 @@ class BreezlyMlKitBridge(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             if (op.cancelled) STATUS_CANCELLED else STATUS_ERROR
-        } catch (_: Exception) {
-            releaseOnce()
+        } catch (_: Throwable) {
             STATUS_ERROR
         } finally {
+            if (!listenerAttached) {
+                releaseOnce()
+            }
             unregisterOperation(opId)
         }
     }
@@ -377,23 +415,30 @@ class BreezlyMlKitBridge(
         val src = resolveLanguage(sourceLang) ?: return null
         val dst = resolveLanguage(targetLang) ?: return null
         if (src == dst) return null
-        val op = registerOperation(opId) ?: return null
-        val entry = acquireTranslator(src, dst)
-        if (entry == null) {
-            unregisterOperation(opId)
+
+        val inputText = try {
+            String(utf8Input, Charsets.UTF_8)
+        } catch (_: Throwable) {
             return null
         }
 
-        val inputText = String(utf8Input, Charsets.UTF_8)
+        val op = registerOperation(opId) ?: return null
+        var entry: CachedTranslator? = null
         val released = AtomicBoolean(false)
         val releaseOnce = {
             if (released.compareAndSet(false, true)) {
-                releaseTranslator(entry)
+                entry?.let { releaseTranslator(it, releaseDownload = false) }
             }
         }
 
+        var listenerAttached = false
         return try {
-            val task = entry.client.translate(inputText)
+            entry = acquireTranslator(src, dst, trackDownload = false)
+            val acquired = entry ?: return null
+            if (closed || op.cancelled) {
+                return null
+            }
+            val task = acquired.client.translate(inputText)
             task.addOnCompleteListener(directExecutor) { completedTask ->
                 try {
                     if (completedTask.isCanceled) {
@@ -409,6 +454,7 @@ class BreezlyMlKitBridge(
                     op.latch.countDown()
                 }
             }
+            listenerAttached = true
             val signaled = op.latch.await(translateTimeoutSec, TimeUnit.SECONDS)
             if (op.cancelled || !signaled || !op.completed || op.failure != null) {
                 null
@@ -418,10 +464,12 @@ class BreezlyMlKitBridge(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             null
-        } catch (_: Exception) {
-            releaseOnce()
+        } catch (_: Throwable) {
             null
         } finally {
+            if (!listenerAttached) {
+                releaseOnce()
+            }
             unregisterOperation(opId)
         }
     }
@@ -515,6 +563,7 @@ class BreezlyMlKitBridge(
             }
             activeOps.clear()
             earlyCancelledOps.clear()
+            finishedOps.clear()
         }
         for (client in toClose) {
             safeClose(client)

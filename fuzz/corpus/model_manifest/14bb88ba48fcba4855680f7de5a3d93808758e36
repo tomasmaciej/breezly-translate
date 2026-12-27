@@ -1,0 +1,4 @@
+[model.m]
+engine = berg..mot
+version = 1
+pairs = en->pl

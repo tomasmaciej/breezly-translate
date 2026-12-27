@@ -12,6 +12,7 @@ REGISTRY_URL="${BREEZLY_MODELS_REGISTRY_URL:-https://storage.googleapis.com/moz-
 
 DO_SDK=0
 DO_MODELS=0
+ALLOW_UNVERIFIED_SHA=0
 PREFERRED_ARCH=""
 PAIRS=()
 
@@ -31,6 +32,8 @@ Options:
                           from Mozilla's official GCS model registry and update models/manifest.ini
   --arch <name>           Preferred model architecture: base-memory, base, or tiny
                           (default: newest Release preferring base-memory > base > tiny)
+  --allow-unverified-sha  Allow downloading artifacts whose registry entry lacks a 64-hex SHA-256
+                          (not recommended; default requires valid SHA-256 verification)
   -h, --help              Show this help message
 
 Examples:
@@ -96,6 +99,10 @@ while [[ $# -gt 0 ]]; do
             PREFERRED_ARCH="${1#--arch=}"
             shift
             ;;
+        --allow-unverified-sha)
+            ALLOW_UNVERIFIED_SHA=1
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -124,7 +131,10 @@ if [[ $DO_SDK -eq 1 ]]; then
     mkdir -p "$(dirname "${SDK_DIR}")"
     if [[ -d "${SDK_DIR}/.git" ]]; then
         echo "==> Updating existing Bergamot SDK in ${SDK_DIR}"
-        if [[ "${BERGAMOT_COMMIT}" != "latest" ]]; then
+        if [[ "${BERGAMOT_COMMIT}" == "latest" ]]; then
+            git -C "${SDK_DIR}" fetch --depth 1 origin HEAD
+            git -C "${SDK_DIR}" checkout --detach FETCH_HEAD
+        else
             git -C "${SDK_DIR}" fetch --depth 1 origin "${BERGAMOT_COMMIT}"
             git -C "${SDK_DIR}" checkout --detach "${BERGAMOT_COMMIT}"
         fi
@@ -150,7 +160,7 @@ if [[ $DO_MODELS -eq 1 ]]; then
     mkdir -p "${MODELS_DIR}"
     echo "==> Fetching Mozilla official translations registry (models.json)..."
 
-    python3 - "${REGISTRY_URL}" "${MODELS_DIR}" "${PREFERRED_ARCH}" "${PAIRS[@]}" <<'PYEOF'
+    python3 - "${REGISTRY_URL}" "${MODELS_DIR}" "${PREFERRED_ARCH}" "${ALLOW_UNVERIFIED_SHA}" "${PAIRS[@]}" <<'PYEOF'
 import gzip
 import hashlib
 import json
@@ -165,10 +175,17 @@ MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024
 COPY_CHUNK_BYTES = 256 * 1024
 
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+SAFE_PAIR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,31}$")
+SAFE_LANG_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,4}){0,2}$")
+SAFE_VERSION_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
+SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
 registry_url = sys.argv[1]
-models_dir = Path(sys.argv[2])
+models_dir = Path(sys.argv[2]).resolve()
 preferred_arch = sys.argv[3].strip()
-raw_pairs = sys.argv[4:]
+allow_unverified_sha = sys.argv[4] == "1"
+raw_pairs = sys.argv[5:]
 
 pairs = list(dict.fromkeys(raw_pairs))
 
@@ -176,6 +193,24 @@ def validate_https_url(url: str) -> None:
     parsed = urllib.parse.urlparse(url)
     if parsed.scheme != "https" or not parsed.netloc:
         raise RuntimeError(f"Refusing non-HTTPS URL: {url}")
+
+class HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        validate_https_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+def build_https_opener() -> urllib.request.OpenerDirector:
+    # Restrict opener to HTTPS only so http://, file://, and ftp:// cannot be reached even via
+    # server redirects.
+    opener = urllib.request.OpenerDirector()
+    opener.add_handler(urllib.request.HTTPSHandler())
+    opener.add_handler(HttpsOnlyRedirectHandler())
+    opener.add_handler(urllib.request.HTTPErrorProcessor())
+    opener.add_handler(urllib.request.HTTPDefaultErrorHandler())
+    return opener
+
+HTTPS_OPENER = build_https_opener()
 
 def copy_bounded(src_stream, dst_stream, max_bytes: int, label: str) -> int:
     total = 0
@@ -194,7 +229,7 @@ def fetch_to_file(url: str, dest: Path, max_bytes: int) -> None:
     tmp = dest.with_name(dest.name + ".part")
     try:
         req = urllib.request.Request(url, headers={"User-Agent": "breezly-translate-setup/1.0"})
-        with urllib.request.urlopen(req, timeout=120) as resp, tmp.open("wb") as out:
+        with HTTPS_OPENER.open(req, timeout=120) as resp, tmp.open("wb") as out:
             final_url = resp.geturl()
             if final_url:
                 validate_https_url(final_url)
@@ -213,6 +248,18 @@ def sha256_file(path: Path) -> str:
                 break
             h.update(chunk)
     return h.hexdigest()
+
+def extract_expected_sha(file_meta: dict, label: str) -> str:
+    raw = str(file_meta.get("sha256", "")).strip().lower()
+    if not raw:
+        if allow_unverified_sha:
+            return ""
+        raise RuntimeError(
+            f"Missing SHA-256 digest for {label} (pass --allow-unverified-sha to bypass)"
+        )
+    if not SHA256_RE.match(raw):
+        raise RuntimeError(f"Malformed SHA-256 digest for {label}: {raw!r}")
+    return raw
 
 def version_key(ver_str: str) -> tuple:
     main_part, sep, pre_part = ver_str.partition("-")
@@ -275,7 +322,9 @@ def pick_candidate(direction: str, candidates: list[dict], pref_arch: str) -> di
 
     return max(candidates, key=score)
 
-def verify_metadata(path: Path, file_meta: dict, *, check_size: bool, check_sha: bool) -> None:
+def verify_metadata(
+    path: Path, file_meta: dict, expected_sha: str, *, check_size: bool, check_sha: bool
+) -> None:
     if check_size:
         expected_size = file_meta.get("size")
         if isinstance(expected_size, int) and expected_size > 0:
@@ -284,36 +333,41 @@ def verify_metadata(path: Path, file_meta: dict, *, check_size: bool, check_sha:
                 raise RuntimeError(
                     f"Downloaded size mismatch for {path.name}: expected {expected_size}, got {actual_size}"
                 )
-    if check_sha:
-        expected_sha = str(file_meta.get("sha256", "")).strip().lower()
-        if expected_sha:
-            actual_sha = sha256_file(path)
-            if actual_sha != expected_sha:
-                raise RuntimeError(
-                    f"SHA-256 mismatch for {path.name}: expected {expected_sha}, got {actual_sha}"
-                )
+    if check_sha and expected_sha:
+        actual_sha = sha256_file(path)
+        if actual_sha != expected_sha:
+            raise RuntimeError(
+                f"SHA-256 mismatch for {path.name}: expected {expected_sha}, got {actual_sha}"
+            )
 
 def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
     rel_path = str(file_meta["path"]).lstrip("/")
-    if ".." in Path(rel_path).parts:
-        raise RuntimeError(f"Unsafe artifact path in registry: {rel_path}")
+    if not rel_path or ".." in Path(rel_path).parts or "\\" in rel_path:
+        raise RuntimeError(f"Unsafe artifact path in registry: {rel_path!r}")
     url = f"{base_url}/{rel_path}"
     filename = Path(rel_path).name
     out_name = filename[:-3] if filename.endswith(".gz") else filename
-    dest_dir.mkdir(parents=True, exist_ok=True)
-    out_path = dest_dir / out_name
+    if not SAFE_FILENAME_RE.match(out_name) or out_name in (".", ".."):
+        raise RuntimeError(f"Unsafe artifact filename in registry: {filename!r}")
 
-    expected_sha = str(file_meta.get("sha256", "")).strip().lower()
+    expected_sha = extract_expected_sha(file_meta, filename)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out_path = (dest_dir / out_name).resolve()
+    if not out_path.is_relative_to(models_dir):
+        raise RuntimeError(f"Resolved artifact path escapes models directory: {out_path}")
+
     expected_size = file_meta.get("size")
-    if out_path.exists():
-        cached_size = out_path.stat().st_size
-        size_ok = (
-            cached_size == expected_size
-            if (not filename.endswith(".gz") and isinstance(expected_size, int) and expected_size > 0)
-            else cached_size > 1024
-        )
-        if (expected_sha and sha256_file(out_path) == expected_sha) or (
-            not expected_sha and size_ok
+    if out_path.is_file():
+        if expected_sha and sha256_file(out_path) == expected_sha:
+            print(f"    [cached] {out_path.relative_to(models_dir).as_posix()}")
+            return out_path
+        if (
+            not expected_sha
+            and allow_unverified_sha
+            and not filename.endswith(".gz")
+            and isinstance(expected_size, int)
+            and expected_size > 0
+            and out_path.stat().st_size == expected_size
         ):
             print(f"    [cached] {out_path.relative_to(models_dir).as_posix()}")
             return out_path
@@ -323,7 +377,11 @@ def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
     try:
         fetch_to_file(url, dl_path, MAX_DOWNLOAD_BYTES)
         verify_metadata(
-            dl_path, file_meta, check_size=True, check_sha=not filename.endswith(".gz")
+            dl_path,
+            file_meta,
+            expected_sha,
+            check_size=True,
+            check_sha=not filename.endswith(".gz"),
         )
         if filename.endswith(".gz"):
             with dl_path.open("rb") as fh:
@@ -336,7 +394,9 @@ def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
                 )
             if decompressed == 0:
                 raise RuntimeError(f"Decompressed file {out_name} is empty")
-            verify_metadata(out_tmp, file_meta, check_size=False, check_sha=True)
+            verify_metadata(
+                out_tmp, file_meta, expected_sha, check_size=False, check_sha=True
+            )
             out_tmp.replace(out_path)
         else:
             if dl_path.stat().st_size == 0:
@@ -387,6 +447,8 @@ manifest_path = models_dir / "manifest.ini"
 merged_sections = parse_existing_manifest(manifest_path)
 
 for raw_pair in pairs:
+    if not SAFE_PAIR_RE.match(raw_pair):
+        raise SystemExit(f"Invalid pair identifier '{raw_pair}'")
     if raw_pair not in models_map:
         prefix = raw_pair.split("-", 1)[0]
         available = ", ".join(sorted(k for k in models_map.keys() if prefix in k)[:10])
@@ -396,11 +458,17 @@ for raw_pair in pairs:
 
     cand = pick_candidate(raw_pair, models_map[raw_pair], preferred_arch)
     src, dst = split_direction_pair(raw_pair, cand)
+    if not SAFE_LANG_RE.match(src) or not SAFE_LANG_RE.match(dst):
+        raise SystemExit(f"Unsafe language tags in registry for '{raw_pair}': {src!r}->{dst!r}")
     files = cand.get("files", {})
     arch = cand.get("architecture", "unknown")
     status = cand.get("releaseStatus", "unknown")
     version = str(cand.get("version") or "1.0").strip() or "1.0"
-    pair_dir = models_dir / raw_pair
+    if not SAFE_VERSION_RE.match(version):
+        raise SystemExit(f"Unsafe version string in registry for '{raw_pair}': {version!r}")
+    pair_dir = (models_dir / raw_pair).resolve()
+    if not pair_dir.is_relative_to(models_dir):
+        raise SystemExit(f"Unsafe pair directory for '{raw_pair}'")
 
     print(f"==> Downloading Mozilla Bergamot model for {src}->{dst} (arch={arch}, status={status})...")
 

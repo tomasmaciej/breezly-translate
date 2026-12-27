@@ -1,0 +1,9 @@
+[model.en-pl]
+engine = bergamot
+version = 1.2.0
+pairs = en->pl
+model = en-pl/model.bin
+vocab = en-pl/vocab.spm
+shortlist =m
+shortlist = en-pl/lex.bien=  c2y
+max_input_bytes = 4096

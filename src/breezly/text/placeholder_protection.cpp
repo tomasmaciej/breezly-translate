@@ -16,6 +16,7 @@ namespace {
 
 constexpr std::string_view kPhPrefix = "__BREEZLY_PH_";
 constexpr std::string_view kPhSuffix = "__";
+constexpr std::size_t kMaxHtmlTagBytes = 2048;
 
 bool is_ascii_alpha(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
@@ -72,6 +73,11 @@ bool is_unicode_word_codepoint(std::uint32_t cp) noexcept {
         return is_ident_char(static_cast<char>(cp));
     }
     if (cp >= 0x00C0 && cp <= 0x024F && cp != 0x00D7 && cp != 0x00F7) {
+        return true;
+    }
+    if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+        (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+        (cp >= 0xFE20 && cp <= 0xFE2F)) {
         return true;
     }
     if (cp >= 0x0370 && cp <= 0x04FF) {
@@ -320,6 +326,7 @@ bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) n
         return false;
     }
     int open_parens = 0;
+    int open_braces = 0;
     while (end < text.size()) {
         const char c = text[end];
         if (is_ascii_space(c) || c == '"' || c == '\'' || c == '<' || c == '>') {
@@ -332,6 +339,13 @@ bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) n
                 break;
             }
             --open_parens;
+        } else if (c == '{') {
+            ++open_braces;
+        } else if (c == '}') {
+            if (open_braces == 0) {
+                break;
+            }
+            --open_braces;
         }
         ++end;
     }
@@ -352,29 +366,32 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
     if (text[pos] != '<') {
         return false;
     }
+    // Cap scan length per candidate '<' to guarantee linear worst-case complexity on untrusted
+    // inputs containing unclosed quotes or adversarial tag prefixes.
+    const std::size_t max_end = std::min(text.size(), pos + kMaxHtmlTagBytes);
     std::size_t end = pos + 1;
-    if (end >= text.size()) {
+    if (end >= max_end) {
         return false;
     }
     const bool is_closing = (text[end] == '/');
     if (is_closing) {
         ++end;
     }
-    if (end >= text.size() || !is_ascii_alpha(text[end])) {
+    if (end >= max_end || !is_ascii_alpha(text[end])) {
         return false;
     }
-    while (end < text.size() && (is_ascii_alpha(text[end]) || is_ascii_digit(text[end]) ||
-                                 text[end] == '-' || text[end] == '_' || text[end] == ':')) {
+    while (end < max_end && (is_ascii_alpha(text[end]) || is_ascii_digit(text[end]) ||
+                             text[end] == '-' || text[end] == '_' || text[end] == ':')) {
         ++end;
     }
-    if (end >= text.size()) {
+    if (end >= max_end) {
         return false;
     }
     if (is_closing) {
-        while (end < text.size() && (text[end] == ' ' || text[end] == '\t')) {
+        while (end < max_end && (text[end] == ' ' || text[end] == '\t')) {
             ++end;
         }
-        if (end < text.size() && text[end] == '>') {
+        if (end < max_end && text[end] == '>') {
             out_len = end + 1 - pos;
             return true;
         }
@@ -385,7 +402,7 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
         out_len = end + 1 - pos;
         return true;
     }
-    if (text[end] == '/' && end + 1 < text.size() && text[end + 1] == '>') {
+    if (text[end] == '/' && end + 1 < max_end && text[end + 1] == '>') {
         out_len = end + 2 - pos;
         return true;
     }
@@ -393,64 +410,55 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
         return false;
     }
 
-    bool saw_any_attr = false;
-    bool all_attrs_valid = true;
-    while (end < text.size()) {
-        while (end < text.size() && is_ascii_space(text[end])) {
+    while (end < max_end) {
+        while (end < max_end && is_ascii_space(text[end])) {
             ++end;
         }
-        if (end >= text.size()) {
+        if (end >= max_end) {
             return false;
         }
         if (text[end] == '>') {
-            if (!saw_any_attr || all_attrs_valid) {
-                out_len = end + 1 - pos;
-                return true;
-            }
-            return false;
+            out_len = end + 1 - pos;
+            return true;
         }
-        if (text[end] == '/' && end + 1 < text.size() && text[end + 1] == '>') {
-            if (!saw_any_attr || all_attrs_valid) {
-                out_len = end + 2 - pos;
-                return true;
-            }
-            return false;
+        if (text[end] == '/' && end + 1 < max_end && text[end + 1] == '>') {
+            out_len = end + 2 - pos;
+            return true;
         }
         if (!is_ascii_alpha(text[end]) && text[end] != '_') {
             return false;
         }
-        saw_any_attr = true;
         const std::size_t attr_start = end;
-        while (end < text.size() &&
+        while (end < max_end &&
                (is_ascii_alpha(text[end]) || is_ascii_digit(text[end]) || text[end] == '-' ||
                 text[end] == '_' || text[end] == ':' || text[end] == '.')) {
             ++end;
         }
         const std::string_view attr_name = text.substr(attr_start, end - attr_start);
         std::size_t ws = end;
-        while (ws < text.size() && is_ascii_space(text[ws])) {
+        while (ws < max_end && is_ascii_space(text[ws])) {
             ++ws;
         }
-        if (ws < text.size() && text[ws] == '=') {
+        if (ws < max_end && text[ws] == '=') {
             end = ws + 1;
-            while (end < text.size() && is_ascii_space(text[end])) {
+            while (end < max_end && is_ascii_space(text[end])) {
                 ++end;
             }
-            if (end >= text.size()) {
+            if (end >= max_end) {
                 return false;
             }
             if (text[end] == '"' || text[end] == '\'') {
                 const char quote = text[end++];
-                while (end < text.size() && text[end] != quote) {
+                while (end < max_end && text[end] != quote) {
                     ++end;
                 }
-                if (end >= text.size() || text[end] != quote) {
+                if (end >= max_end || text[end] != quote) {
                     return false;
                 }
                 ++end;
             } else {
                 const std::size_t val_start = end;
-                while (end < text.size() && !is_ascii_space(text[end]) && text[end] != '>' &&
+                while (end < max_end && !is_ascii_space(text[end]) && text[end] != '>' &&
                        text[end] != '<' && text[end] != '"' && text[end] != '\'') {
                     ++end;
                 }
@@ -459,7 +467,7 @@ bool matches_html_tag(std::string_view text, std::size_t pos, std::size_t& out_l
                 }
             }
         } else if (!is_known_html_boolean_attr(attr_name)) {
-            all_attrs_valid = false;
+            return false;
         }
     }
     return false;

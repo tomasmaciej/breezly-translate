@@ -1,6 +1,0 @@
-[model.utf8]
-engine = bergamot
-version = 1
-pairs = en->pl
-model = żółć/model.bin
-vo,cab = żółć/vocab.spm

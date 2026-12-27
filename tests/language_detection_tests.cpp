@@ -316,6 +316,46 @@ void detect_unsupported_shared_scripts_calibrated() {
     }
 }
 
+void detect_shared_script_ui_and_unsupported_latin() {
+    HeuristicLanguageDetector detector;
+
+    // Regression for AUD-07: realistic UI/domain phrases in ru, uk, ar, hi must remain reliable.
+    for (const auto& [expected, sample] :
+         std::vector<std::pair<std::string_view, std::string_view>>{
+             {"ru", "Сохранить настройки графики"},
+             {"ru", "Загрузка сохранений, пожалуйста подождите"},
+             {"ru", "Обновление системы завершено успешно, перезагрузите устройство"},
+             {"ru", "Подключение к серверу потеряно, проверьте интернет соединение"},
+             {"uk", "Зберегти налаштування графіки та продовжити гру"},
+             {"ar", "تحديث نظام تشغيل متوقف مؤقتا"},
+             {"hi", "मुख्य मेनू नया खेल सेटिंग्स सहेजें बाहर निकलें"},
+             {"hi", "आगे बढ़ें और ग्राफिक्स सेटिंग्स सहेजें ताकि प्रदर्शन बेहतर हो"},
+             // Verify common Spanish/French/Portuguese sentences with "de"/"este" stay reliable
+             {"es", "El libro de la casa de mi madre es de madera, pero este texto es bueno."},
+             {"fr", "Le livre de la maison de mon ami est dans cette ville pour nous."},
+             {"pt", "O livro de casa está muito bom para você fazer este trabalho."},
+         }) {
+        const auto res = detector.detect(sample);
+        CHECK(res);
+        CHECK(res.value().language == expected);
+        CHECK(res.value().is_reliable);
+    }
+
+    // Unsupported Latin-script languages must not be reliably misclassified as de/pl/en/es.
+    for (std::string_view sample : {
+             "God morgon, hur mår du? Det här är en bra översättning.",
+             "Merhaba dünya, nasılsınız? Bu bir testtir.",
+             "Dobrý den, jak se máte? Děkuji za překlad.",
+             "Köszönöm szépen, jó reggelt kívánok!",
+             "Goedemorgen, bedankt voor uw hulp met deze vertaling.",
+         }) {
+        const auto res = detector.detect(sample);
+        CHECK(res);
+        CHECK(!res.value().is_reliable);
+        CHECK(res.value().confidence < 0.5f);
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -334,6 +374,8 @@ int main(int argc, char** argv) {
          detect_regional_ties_normalized_and_unreliable},
         {"detect_unsupported_shared_scripts_calibrated",
          detect_unsupported_shared_scripts_calibrated},
+        {"detect_shared_script_ui_and_unsupported_latin",
+         detect_shared_script_ui_and_unsupported_latin},
     };
     if (argc != 2) {
         return 2;

@@ -1,3 +1,4 @@
+#include <chrono>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -159,6 +160,14 @@ void placeholder_edge_cases() {
 
     auto restored = protector.restore(prot.value().text, prot.value().spans);
     CHECK(restored && restored.value() == input);
+
+    // AUD-13: URL inside braces must not swallow unmatched closing '}', while balanced braces stay
+    PlaceholderProtectionOptions url_only;
+    url_only.protect_braced_variables = false;
+    PlaceholderProtector url_prot(url_only);
+    auto braced_url = url_prot.protect("{https://example.com/a/{id}}");
+    CHECK(braced_url && braced_url.value().spans.size() == 1);
+    CHECK(braced_url.value().spans[0].original == "https://example.com/a/{id}");
 }
 
 void glossary_multibyte_utf8_and_overlapping_prefix() {
@@ -378,6 +387,79 @@ void glossary_skip_boundary_and_multibyte_longest_match() {
     CHECK(r_ov && r_ov.value() == "__BREEZLY_GLOSSARY__BREEZLY_GLOSSARY_0__ PŻ");
 }
 
+void placeholder_html_adversarial_linear_time() {
+    // Regression for AUD-03: repeated unclosed HTML tag prefixes must finish in linear time.
+    PlaceholderProtector protector;
+    std::string adv;
+    adv.reserve(25000 * 8);
+    for (int i = 0; i < 25000; ++i) {
+        adv.append("<a b='a ");
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    auto prot = protector.protect(adv);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count();
+    CHECK(prot);
+    CHECK(prot.value().spans.empty());
+    CHECK(prot.value().text == adv);
+    CHECK(elapsed_ms < 2000);
+}
+
+void glossary_many_placeholders_linear_time() {
+    // Regression for AUD-04: 25,000 placeholders sharing prefix "__BREEZLY_PH_" must not trigger
+    // O(P^2) skip-token scanning in Glossary::apply_before_translation().
+    PlaceholderProtector protector;
+    std::string input;
+    input.reserve(25000 * 4 + 16);
+    for (int i = 0; i < 25000; ++i) {
+        input.append("{a} ");
+    }
+    input.append("Mana");
+
+    auto prot = protector.protect(input);
+    CHECK(prot && prot.value().spans.size() == 25000);
+
+    std::vector<std::string> skip_tokens;
+    skip_tokens.reserve(prot.value().spans.size());
+    for (const auto& sp : prot.value().spans) {
+        skip_tokens.push_back(sp.token);
+    }
+
+    Glossary glossary({"en", "pl"});
+    CHECK(glossary.add_rule("Mana", "ManaPL", true, true));
+    CHECK(glossary.add_rule("_BREEZLY_", "SHOULD_NOT_MATCH", true, false));
+
+    const auto start = std::chrono::steady_clock::now();
+    auto masked = glossary.apply_before_translation(prot.value().text, skip_tokens);
+    const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - start)
+                                .count();
+    CHECK(masked);
+    CHECK(masked.value().replacements.size() == 1);
+    CHECK(elapsed_ms < 2000);
+
+    auto restored_g =
+        glossary.restore_after_translation(masked.value().text, masked.value().replacements);
+    CHECK(restored_g);
+    auto restored_p = protector.restore(restored_g.value(), prot.value().spans);
+    CHECK(restored_p && restored_p.value().ends_with("ManaPL"));
+}
+
+void glossary_nfd_combining_whole_word() {
+    // Regression for AUD-13: NFD combining diacritical mark (U+0301) is part of the word, so
+    // whole-word rule "cafe" must not match prefix of "cafe\xCC\x81".
+    Glossary g({"fr", "en"});
+    CHECK(g.add_rule("cafe", "coffee", true, true));
+
+    const std::string nfd = "cafe\xCC\x81 and cafe.";
+    auto masked = g.apply_before_translation(nfd);
+    CHECK(masked && masked.value().replacements.size() == 1);
+    auto restored = g.restore_after_translation(masked.value().text, masked.value().replacements);
+    CHECK(restored && restored.value() == "cafe\xCC\x81 and coffee.");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -397,6 +479,9 @@ int main(int argc, char** argv) {
          placeholder_printf_positional_double_brace_and_scaling},
         {"glossary_skip_boundary_and_multibyte_longest_match",
          glossary_skip_boundary_and_multibyte_longest_match},
+        {"placeholder_html_adversarial_linear_time", placeholder_html_adversarial_linear_time},
+        {"glossary_many_placeholders_linear_time", glossary_many_placeholders_linear_time},
+        {"glossary_nfd_combining_whole_word", glossary_nfd_combining_whole_word},
     };
     if (argc != 2) {
         return 2;
