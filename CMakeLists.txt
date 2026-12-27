@@ -354,7 +354,9 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
             glossary_nfd_combining_whole_word
             placeholder_and_glossary_prefix_adjacent_no_corruption
             placeholder_many_custom_literals_linear_time
-            glossary_greek_romanian_vietnamese_case_folding)
+            glossary_greek_romanian_vietnamese_case_folding
+            glossary_script_punctuation_and_final_sigma
+            placeholder_unicode_right_and_left_boundaries)
         add_test(NAME breezly_text_${test_name} COMMAND breezly_text_tests ${test_name})
         set_tests_properties(breezly_text_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -454,7 +456,8 @@ if(BREEZLY_BUILD_FUZZERS)
         fuzz_placeholder_protector
         fuzz_glossary
         fuzz_sentence_buffer
-        fuzz_language_detector)
+        fuzz_language_detector
+        fuzz_pipeline_combined)
     foreach(_fuzz_target IN LISTS _breezly_core_fuzz_targets)
         add_executable(${_fuzz_target} fuzz/${_fuzz_target}.cpp)
         target_link_libraries(${_fuzz_target} PRIVATE Breezly::Core)

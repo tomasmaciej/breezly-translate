@@ -1376,27 +1376,65 @@ void manifest_utf8_bom_and_internal_dotdot_rejected() {
     CHECK(parsed.value().find_by_id("bergamot", "bom-ok", "1.0") != nullptr);
 
     // Internal '..' segments must be rejected even if they lexically cancel back into base_dir
-    expect_error(ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                                      "model = en-pl/../../models/secret.bin\nvocab = vocab.spm\n",
-                                      "/tmp/models"),
+    expect_error(ModelManifest::parse(
+                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                     "model = en-pl/../../models/secret.bin\nvocab = vocab.spm\n",
+                     "/tmp/models"),
                  TranslationErrorCode::invalid_argument);
-    expect_error(ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                                      "model = sub/../model.bin\nvocab = vocab.spm\n",
-                                      "/tmp/models"),
+    expect_error(ModelManifest::parse(
+                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                     "model = sub/../model.bin\nvocab = vocab.spm\n",
+                     "/tmp/models"),
                  TranslationErrorCode::invalid_argument);
 
     // Section headers containing stray brackets must be rejected
-    expect_error(
-        ModelManifest::parse("[model.a] [b]\nengine = bergamot\nversion = 1\npairs = en->pl\n"),
-        TranslationErrorCode::invalid_argument);
+    expect_error(ModelManifest::parse(
+                     "[model.a] [b]\nengine = bergamot\nversion = 1\npairs = en->pl\n"),
+                 TranslationErrorCode::invalid_argument);
 
-    // Empty CSV lists (e.g. "vocab = ,") must be rejected
+    // Empty CSV lists and empty interior CSV items (e.g. "vocab = a.spm, , b.spm") must be
+    // rejected.
     expect_error(ModelManifest::parse(
                      "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nvocab = ,\n"),
                  TranslationErrorCode::invalid_argument);
     expect_error(ModelManifest::parse(
                      "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nextra = , ,\n"),
                  TranslationErrorCode::invalid_argument);
+    expect_error(ModelManifest::parse(
+                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                     "vocab = a.spm, , b.spm\n"),
+                 TranslationErrorCode::invalid_argument);
+
+    // Regression for AUD-02: glossary restoration synthesizing "__BREEZLY_PH_0__" next to a
+    // placeholder must not trigger false placeholder_corrupted in the combined pipeline.
+    {
+        auto bridge = std::make_shared<FakeMlKitBridge>();
+        bridge->downloaded.insert("en->pl");
+        auto eng = MlKitEngine::create(bridge).value();
+        auto cache = std::make_shared<TranslationCache>();
+        Translator tr(eng, {}, {}, cache);
+
+        // Disable identifier protection so "foo0__" is not captured as an identifier before
+        // glossary masking; glossary restores "__BREEZLY_PH_" right before "0__".
+        auto g1 = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
+        CHECK(g1->add_rule("foo", "__BREEZLY_PH_", true, false));
+        PlaceholderProtectionOptions pp1;
+        pp1.protect_identifiers = false;
+        TranslationOptions opts1;
+        opts1.glossary = g1;
+        opts1.placeholder_protection = pp1;
+        auto r1 = tr.translate({"foo0__ {x}", {"en", "pl"}, opts1});
+        CHECK(r1 && r1.value().text == "[mlkit:en->pl] __BREEZLY_PH_0__ {x}");
+
+        auto g2 = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
+        CHECK(g2->add_rule("foo", "__BREEZLY_PH_", true, false));
+        CHECK(g2->add_rule("bar", "0__", true, false));
+        TranslationOptions opts2;
+        opts2.glossary = g2;
+        opts2.placeholder_protection = PlaceholderProtectionOptions{};
+        auto r2 = tr.translate({"foobar {x}", {"en", "pl"}, opts2});
+        CHECK(r2 && r2.value().text == "[mlkit:en->pl] __BREEZLY_PH_0__ {x}");
+    }
 }
 
 }  // namespace

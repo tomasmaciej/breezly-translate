@@ -4,6 +4,7 @@
 #include <new>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -11,6 +12,11 @@
 
 namespace breezly::detail {
 namespace {
+
+constexpr std::string_view kCombinedTokenPrefix = "__BREEZLY_";
+constexpr std::string_view kGlossaryTokenPrefix = "__BREEZLY_GLOSSARY_";
+constexpr std::string_view kPhTokenPrefix = "__BREEZLY_PH_";
+constexpr std::string_view kTokenSuffix = "__";
 
 bool is_auto_language(std::string_view tag) noexcept {
     if (tag.size() != 4) {
@@ -39,6 +45,110 @@ Result<std::monostate> validate_placeholder_options(const TranslationOptions& op
         }
     }
     return std::monostate{};
+}
+
+// Restores glossary terms and protected placeholder spans in a single pass so a restored glossary
+// target term (e.g. "__BREEZLY_PH_") adjacent to engine text ("0__") can never synthesize a
+// colliding placeholder token during a second pass.
+Result<std::string> restore_combined_tokens(
+    std::string_view translated_text,
+    const std::unordered_map<std::string, std::string>& glossary_replacements,
+    const std::vector<ProtectedSpan>& protected_spans) {
+    if (!is_valid_utf8(translated_text)) {
+        return TranslationError{
+            TranslationErrorCode::invalid_utf8, "Translated text is not valid UTF-8", {}};
+    }
+
+    std::unordered_map<std::string_view, std::string_view> glossary_lookup;
+    glossary_lookup.reserve(glossary_replacements.size());
+    for (const auto& [tok, target] : glossary_replacements) {
+        glossary_lookup.emplace(tok, target);
+    }
+
+    std::unordered_map<std::string_view, std::string_view> ph_lookup;
+    ph_lookup.reserve(protected_spans.size());
+    for (const auto& span : protected_spans) {
+        ph_lookup.emplace(span.token, span.original);
+    }
+
+    std::unordered_set<std::string_view> seen_glossary;
+    seen_glossary.reserve(glossary_replacements.size());
+    std::unordered_set<std::string_view> seen_ph;
+    seen_ph.reserve(protected_spans.size());
+
+    std::string result;
+    result.reserve(translated_text.size());
+
+    std::size_t pos = 0;
+    while (pos < translated_text.size()) {
+        const std::size_t hit = translated_text.find(kCombinedTokenPrefix, pos);
+        if (hit == std::string_view::npos) {
+            result.append(translated_text.substr(pos));
+            break;
+        }
+        result.append(translated_text.substr(pos, hit - pos));
+
+        const std::string_view tail = translated_text.substr(hit);
+        const bool is_glossary = tail.starts_with(kGlossaryTokenPrefix);
+        const bool is_ph = !is_glossary && tail.starts_with(kPhTokenPrefix);
+
+        if (is_glossary || is_ph) {
+            const std::size_t prefix_len =
+                is_glossary ? kGlossaryTokenPrefix.size() : kPhTokenPrefix.size();
+            const std::size_t num_start = hit + prefix_len;
+            std::size_t num_end = num_start;
+            while (num_end < translated_text.size() && translated_text[num_end] >= '0' &&
+                   translated_text[num_end] <= '9') {
+                ++num_end;
+            }
+            if (num_end > num_start && translated_text.substr(num_end).starts_with(kTokenSuffix)) {
+                const std::size_t token_end = num_end + kTokenSuffix.size();
+                const std::string_view candidate = translated_text.substr(hit, token_end - hit);
+                if (is_glossary) {
+                    const auto it = glossary_lookup.find(candidate);
+                    if (it != glossary_lookup.end()) {
+                        if (!seen_glossary.insert(it->first).second) {
+                            return TranslationError{
+                                TranslationErrorCode::placeholder_corrupted,
+                                "Duplicate glossary placeholder in translated output",
+                                {}};
+                        }
+                        result.append(it->second);
+                        pos = token_end;
+                        continue;
+                    }
+                } else {
+                    const auto it = ph_lookup.find(candidate);
+                    if (it != ph_lookup.end()) {
+                        if (!seen_ph.insert(it->first).second) {
+                            return TranslationError{
+                                TranslationErrorCode::placeholder_corrupted,
+                                "Protected placeholder duplicated in translated output",
+                                {}};
+                        }
+                        result.append(it->second);
+                        pos = token_end;
+                        continue;
+                    }
+                }
+            }
+        }
+
+        result.push_back(translated_text[hit]);
+        pos = hit + 1;
+    }
+
+    if (seen_glossary.size() != glossary_replacements.size()) {
+        return TranslationError{TranslationErrorCode::placeholder_corrupted,
+                                "Missing glossary placeholder in translated output",
+                                {}};
+    }
+    if (seen_ph.size() != protected_spans.size()) {
+        return TranslationError{TranslationErrorCode::placeholder_corrupted,
+                                "Protected placeholder missing from translated output",
+                                {}};
+    }
+    return result;
 }
 
 }  // namespace
@@ -306,16 +416,20 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
             engine_output_for_cache = output;
         }
 
-        if (!glossary_replacements.empty()) {
+        if (!glossary_replacements.empty() && !protected_spans.empty()) {
+            auto restored = restore_combined_tokens(output, glossary_replacements, protected_spans);
+            if (!restored) {
+                return with_engine(std::move(restored).error());
+            }
+            output = std::move(restored).value();
+        } else if (!glossary_replacements.empty()) {
             auto restored =
                 options.glossary->restore_after_translation(output, glossary_replacements);
             if (!restored) {
                 return with_engine(std::move(restored).error());
             }
             output = std::move(restored).value();
-        }
-
-        if (!protected_spans.empty()) {
+        } else if (!protected_spans.empty()) {
             auto restored = protector->restore(output, protected_spans);
             if (!restored) {
                 return with_engine(std::move(restored).error());
@@ -332,7 +446,12 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                         "Restored output is not valid UTF-8");
         }
         if (cache_enabled && !from_cache) {
-            cache->put(std::move(cache_key), std::move(engine_output_for_cache));
+            // Best-effort cache write: an allocation failure inside the cache must not discard an
+            // already completed and validated translation result.
+            try {
+                cache->put(std::move(cache_key), std::move(engine_output_for_cache));
+            } catch (...) {
+            }
         }
         return TranslationResult{std::move(output), std::move(pair), engine_id,
                                  model.model_id,    model.version,   from_cache};

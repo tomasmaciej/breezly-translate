@@ -114,12 +114,18 @@ class BreezlyMlKitBridge(
         if (lower != tag) {
             TranslateLanguage.fromLanguageTag(lower)?.let { return it }
         }
-        if (lower == "zh-hans" || lower.startsWith("zh-hans-")) {
-            return TranslateLanguage.CHINESE
-        }
         val parts = lower.split('-')
-        if (parts.size >= 2 && isRegionSubtag(parts[1])) {
-            return TranslateLanguage.fromLanguageTag(parts[0])
+        if (parts.size == 2) {
+            if (parts[0] == "zh" && parts[1] == "hans") {
+                return TranslateLanguage.CHINESE
+            }
+            if (isRegionSubtag(parts[1])) {
+                return TranslateLanguage.fromLanguageTag(parts[0])
+            }
+        } else if (parts.size == 3 && parts[0] == "zh" && parts[1] == "hans" &&
+            isRegionSubtag(parts[2])
+        ) {
+            return TranslateLanguage.CHINESE
         }
         return null
     }

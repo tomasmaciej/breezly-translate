@@ -107,34 +107,32 @@ MLKTranslateLanguage resolve_mlkit_language(const char* raw_code) {
     if (lower_match != nil) {
         return lower_match;
     }
-    // ML Kit's built-in "zh" model produces Simplified Chinese (Hans).
-    if ([lower isEqualToString:@"zh-hans"] || [lower hasPrefix:@"zh-hans-"]) {
+    auto is_region_subtag = [](NSString* sub) -> bool {
+        if (sub.length == 2) {
+            const unichar c0 = [sub characterAtIndex:0];
+            const unichar c1 = [sub characterAtIndex:1];
+            return (c0 >= 'a' && c0 <= 'z') && (c1 >= 'a' && c1 <= 'z');
+        }
+        if (sub.length == 3) {
+            const unichar c0 = [sub characterAtIndex:0];
+            const unichar c1 = [sub characterAtIndex:1];
+            const unichar c2 = [sub characterAtIndex:2];
+            return (c0 >= '0' && c0 <= '9') && (c1 >= '0' && c1 <= '9') && (c2 >= '0' && c2 <= '9');
+        }
+        return false;
+    };
+
+    NSArray<NSString*>* parts = [lower componentsSeparatedByString:@"-"];
+    if (parts.count == 2) {
+        if ([parts[0] isEqualToString:@"zh"] && [parts[1] isEqualToString:@"hans"]) {
+            return [all member:MLKTranslateLanguageChinese];
+        }
+        if (is_region_subtag(parts[1])) {
+            return [all member:parts[0]];
+        }
+    } else if (parts.count == 3 && [parts[0] isEqualToString:@"zh"] &&
+               [parts[1] isEqualToString:@"hans"] && is_region_subtag(parts[2])) {
         return [all member:MLKTranslateLanguageChinese];
-    }
-    const NSRange dash = [lower rangeOfString:@"-"];
-    if (dash.location != NSNotFound && dash.location > 0) {
-        NSString* base = [lower substringToIndex:dash.location];
-        NSString* rest = [lower substringFromIndex:(dash.location + 1)];
-        const NSRange next_dash = [rest rangeOfString:@"-"];
-        NSString* second =
-            (next_dash.location == NSNotFound) ? rest : [rest substringToIndex:next_dash.location];
-        // Strip region subtags (2 ASCII letters or 3 UN M.49 digits); do NOT silently strip
-        // 4-letter scripts (e.g. zh-Hant) or 3-letter extlangs (e.g. zh-yue).
-        bool is_region = false;
-        if (second.length == 2) {
-            const unichar c0 = [second characterAtIndex:0];
-            const unichar c1 = [second characterAtIndex:1];
-            is_region = (c0 >= 'a' && c0 <= 'z') && (c1 >= 'a' && c1 <= 'z');
-        } else if (second.length == 3) {
-            const unichar c0 = [second characterAtIndex:0];
-            const unichar c1 = [second characterAtIndex:1];
-            const unichar c2 = [second characterAtIndex:2];
-            is_region =
-                (c0 >= '0' && c0 <= '9') && (c1 >= '0' && c1 <= '9') && (c2 >= '0' && c2 <= '9');
-        }
-        if (is_region) {
-            return [all member:base];
-        }
     }
     return nil;
 }

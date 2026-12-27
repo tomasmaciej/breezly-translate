@@ -139,7 +139,7 @@ jobs:
 
       - name: Run regression corpus & short fuzz smoke pass
         run: |
-          for target in utf8 model_manifest placeholder_protector glossary sentence_buffer language_detector; do
+          for target in utf8 model_manifest placeholder_protector glossary sentence_buffer language_detector pipeline_combined; do
             echo "==> Fuzzing ${target}"
             rm -rf "/tmp/fuzz_work_${target}"
             mkdir -p "/tmp/fuzz_work_${target}"
