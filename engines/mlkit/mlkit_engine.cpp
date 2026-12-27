@@ -293,7 +293,12 @@ std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
         is_ascii_alpha(second_subtag[1]) && is_ascii_alpha(second_subtag[2]) &&
         is_ascii_alpha(second_subtag[3])) {
         std::string with_script(canonical_bcp47_tag.substr(0, first_dash + 1 + 4));
-        if (with_script == "zh-Hans") {
+        if (with_script.size() == 7 && (with_script[0] == 'z' || with_script[0] == 'Z') &&
+            (with_script[1] == 'h' || with_script[1] == 'H') && with_script[2] == '-' &&
+            (with_script[3] == 'h' || with_script[3] == 'H') &&
+            (with_script[4] == 'a' || with_script[4] == 'A') &&
+            (with_script[5] == 'n' || with_script[5] == 'N') &&
+            (with_script[6] == 's' || with_script[6] == 'S')) {
             return "zh";
         }
         return with_script;
@@ -423,18 +428,17 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
         std::mutex& m;
         std::condition_variable_any& cv;
         std::unordered_set<std::string>& active;
-        std::unordered_set<std::string>::iterator entry;
+        const std::string& model_id;
         ~LoadGuard() {
             {
                 std::lock_guard lk(m);
-                active.erase(entry);
+                active.erase(model_id);
             }
             cv.notify_all();
         }
     };
 
     try {
-        std::unordered_set<std::string>::iterator active_entry;
         {
             std::unique_lock lock(load_mutex_);
             if (!load_cv_.wait(lock, stop,
@@ -443,9 +447,9 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
                 return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
                                         engine_id_};
             }
-            active_entry = loading_models_.insert(expected_model_id).first;
+            loading_models_.insert(expected_model_id);
         }
-        LoadGuard guard{load_mutex_, load_cv_, loading_models_, active_entry};
+        LoadGuard guard{load_mutex_, load_cv_, loading_models_, expected_model_id};
 
         auto status = bridge_->model_status(mlkit_pair);
         if (!status) {

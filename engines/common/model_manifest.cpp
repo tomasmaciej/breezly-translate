@@ -83,6 +83,15 @@ std::filesystem::path strip_trailing_empty(std::filesystem::path p) {
     return p;
 }
 
+bool has_parent_traversal_segment(const std::filesystem::path& p) {
+    for (const auto& part : p) {
+        if (part == "..") {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool is_within_base_dir(const std::filesystem::path& base_dir,
                         const std::filesystem::path& candidate) {
     const std::filesystem::path norm_base = strip_trailing_empty(base_dir);
@@ -108,6 +117,13 @@ Result<std::filesystem::path> resolve_path(const std::filesystem::path& base_dir
         if (p.is_absolute() || p.has_root_name() || p.has_root_directory()) {
             return TranslationError{TranslationErrorCode::invalid_argument,
                                     "Absolute artifact path is not permitted in relative manifest",
+                                    {}};
+        }
+        // Reject any '..' component explicitly (even when lexically cancelling like
+        // "dir/../../base/file") to prevent symlink-assisted traversal / TOCTOU escapes.
+        if (has_parent_traversal_segment(p)) {
+            return TranslationError{TranslationErrorCode::invalid_argument,
+                                    "Artifact path must not contain parent directory segments",
                                     {}};
         }
         std::filesystem::path combined = base_dir / p;
@@ -201,6 +217,10 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
             return TranslationError{
                 TranslationErrorCode::invalid_utf8, "Model manifest is not valid UTF-8", {}};
         }
+        // Strip optional UTF-8 BOM (EF BB BF) commonly emitted by Windows editors.
+        if (content.starts_with("\xEF\xBB\xBF")) {
+            content.remove_prefix(3);
+        }
 
         std::vector<ModelPackageEntry> entries;
         std::optional<ModelPackageEntry> current;
@@ -249,7 +269,9 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                     }
                     const std::string_view section = trim(line.substr(1, line.size() - 2));
                     constexpr std::string_view kPrefix = "model.";
-                    if (!section.starts_with(kPrefix) || section.size() == kPrefix.size()) {
+                    if (!section.starts_with(kPrefix) || section.size() == kPrefix.size() ||
+                        section.find('[') != std::string_view::npos ||
+                        section.find(']') != std::string_view::npos) {
                         return TranslationError{TranslationErrorCode::invalid_argument,
                                                 "Expected [model.<id>] section header in manifest",
                                                 {}};
@@ -302,7 +324,14 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                     } else if (key == "version") {
                         current->version = std::string(val);
                     } else if (key == "pairs") {
-                        for (std::string_view token : split_csv(val)) {
+                        const auto tokens = split_csv(val);
+                        if (tokens.empty()) {
+                            return TranslationError{TranslationErrorCode::invalid_argument,
+                                                    "Manifest 'pairs' must contain at least one "
+                                                    "pair",
+                                                    {}};
+                        }
+                        for (std::string_view token : tokens) {
                             auto parsed_pair = parse_pair(token);
                             if (!parsed_pair) {
                                 return std::move(parsed_pair).error();
@@ -318,7 +347,14 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                         }
                         current->artifacts.model_file = std::move(resolved).value();
                     } else if (key == "vocab") {
-                        for (std::string_view token : split_csv(val)) {
+                        const auto tokens = split_csv(val);
+                        if (tokens.empty()) {
+                            return TranslationError{TranslationErrorCode::invalid_argument,
+                                                    "Manifest 'vocab' must contain at least one "
+                                                    "path",
+                                                    {}};
+                        }
+                        for (std::string_view token : tokens) {
                             auto resolved = resolve_path(base_dir, token);
                             if (!resolved) {
                                 return std::move(resolved).error();
@@ -338,7 +374,14 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                         }
                         current->artifacts.config_file = std::move(resolved).value();
                     } else if (key == "extra") {
-                        for (std::string_view token : split_csv(val)) {
+                        const auto tokens = split_csv(val);
+                        if (tokens.empty()) {
+                            return TranslationError{TranslationErrorCode::invalid_argument,
+                                                    "Manifest 'extra' must contain at least one "
+                                                    "path",
+                                                    {}};
+                        }
+                        for (std::string_view token : tokens) {
                             auto resolved = resolve_path(base_dir, token);
                             if (!resolved) {
                                 return std::move(resolved).error();

@@ -1303,6 +1303,102 @@ void mlkit_c_bridge_stop_token_propagation() {
     CHECK(ok.value().text == "CANC:Hi" + std::string(300, '!'));
 }
 
+void mlkit_concurrent_load_rehash_stress() {
+    // Regression for AUD-01: 40 concurrent distinct model_id loads trigger multiple rehashes of
+    // MlKitEngine::loading_models_ while LoadGuard instances are live across threads.
+    constexpr int kParallelPairs = 40;
+
+    class BarrierMlKitBridge final : public IMlKitPlatformBridge {
+       public:
+        std::mutex mu;
+        std::condition_variable cv;
+        int entered = 0;
+
+        bool supports_language(std::string_view) const override {
+            return true;
+        }
+
+        Result<MlKitModelStatus> model_status(const LanguagePair&) const override {
+            return MlKitModelStatus::not_downloaded;
+        }
+
+        Result<std::monostate> ensure_model_downloaded(const LanguagePair&, MlKitDownloadPolicy,
+                                                       std::stop_token) override {
+            std::unique_lock lk(mu);
+            ++entered;
+            cv.notify_all();
+            cv.wait(lk, [&] { return entered >= kParallelPairs; });
+            return std::monostate{};
+        }
+
+        Result<std::string> translate(const LanguagePair&, std::string_view text,
+                                      std::stop_token) override {
+            return std::string(text);
+        }
+    };
+
+    auto bridge = std::make_shared<BarrierMlKitBridge>();
+    MlKitEngineConfig cfg;
+    cfg.download_policy = MlKitDownloadPolicy::download_on_demand_any_network;
+    auto engine = MlKitEngine::create(bridge, cfg).value();
+
+    std::vector<ModelDescriptor> descs;
+    descs.reserve(kParallelPairs);
+    for (int i = 0; i < kParallelPairs; ++i) {
+        std::string target = "l";
+        target.push_back(static_cast<char>('a' + (i / 26)));
+        target.push_back(static_cast<char>('a' + (i % 26)));
+        descs.push_back(engine->resolve_model({"en", target}).value());
+    }
+
+    std::vector<std::future<Result<std::unique_ptr<ITranslationModel>>>> futs;
+    futs.reserve(kParallelPairs);
+    for (int i = 0; i < kParallelPairs; ++i) {
+        futs.push_back(
+            std::async(std::launch::async, [&, i] { return engine->load_model(descs[i]); }));
+    }
+    for (auto& fut : futs) {
+        CHECK(fut.get());
+    }
+
+    // Also verify case-insensitive zh-hans normalization in to_mlkit_language_code()
+    CHECK(to_mlkit_language_code("zh-hans") == "zh");
+    CHECK(to_mlkit_language_code("zh-hans-cn") == "zh");
+}
+
+void manifest_utf8_bom_and_internal_dotdot_rejected() {
+    // UTF-8 BOM at start of manifest must be stripped cleanly
+    const std::string bom_manifest =
+        "\xEF\xBB\xBF[model.bom-ok]\nengine = bergamot\nversion = 1.0\npairs = en->pl\n"
+        "model = en-pl/model.bin\nvocab = en-pl/vocab.spm\n";
+    auto parsed = ModelManifest::parse(bom_manifest, "/tmp/models");
+    CHECK(parsed && parsed.value().size() == 1);
+    CHECK(parsed.value().find_by_id("bergamot", "bom-ok", "1.0") != nullptr);
+
+    // Internal '..' segments must be rejected even if they lexically cancel back into base_dir
+    expect_error(ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                                      "model = en-pl/../../models/secret.bin\nvocab = vocab.spm\n",
+                                      "/tmp/models"),
+                 TranslationErrorCode::invalid_argument);
+    expect_error(ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                                      "model = sub/../model.bin\nvocab = vocab.spm\n",
+                                      "/tmp/models"),
+                 TranslationErrorCode::invalid_argument);
+
+    // Section headers containing stray brackets must be rejected
+    expect_error(
+        ModelManifest::parse("[model.a] [b]\nengine = bergamot\nversion = 1\npairs = en->pl\n"),
+        TranslationErrorCode::invalid_argument);
+
+    // Empty CSV lists (e.g. "vocab = ,") must be rejected
+    expect_error(ModelManifest::parse(
+                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nvocab = ,\n"),
+                 TranslationErrorCode::invalid_argument);
+    expect_error(ModelManifest::parse(
+                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nextra = , ,\n"),
+                 TranslationErrorCode::invalid_argument);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1324,6 +1420,9 @@ int main(int argc, char** argv) {
          audit_pack3_manifest_bergamot_and_mlkit_hardening},
         {"mlkit_per_model_concurrent_loading", mlkit_per_model_concurrent_loading},
         {"mlkit_c_bridge_stop_token_propagation", mlkit_c_bridge_stop_token_propagation},
+        {"mlkit_concurrent_load_rehash_stress", mlkit_concurrent_load_rehash_stress},
+        {"manifest_utf8_bom_and_internal_dotdot_rejected",
+         manifest_utf8_bom_and_internal_dotdot_rejected},
     };
     if (argc != 2) {
         return 2;

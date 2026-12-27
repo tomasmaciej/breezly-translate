@@ -1,5 +1,0 @@
-[model.en-pl]
-engine = bergamot
-version = 1.2.0
-pairs = en->ffffpl
-model_bytes = 4096

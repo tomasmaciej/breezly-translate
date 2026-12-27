@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, master]
+    branches: [main, master, "release/*"]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -141,7 +142,7 @@ jobs:
           for target in utf8 model_manifest placeholder_protector glossary sentence_buffer language_detector; do
             echo "==> Fuzzing ${target}"
             ./build/fuzz/fuzz_${target} "fuzz/corpus/${target}" \
-              -runs=2000 -max_total_time=10 -print_final_stats=1
+              -runs=2000 -max_total_time=10 -timeout=5 -print_final_stats=1
           done
 
   linux:

@@ -1,0 +1,7 @@
+[model.en-pl]
+engine = bergamot
+version = 1.p
+shortlist = en-pl/lex.bin
+max_cy = 2
+max_i 2
+max_iput_bytes = 4096

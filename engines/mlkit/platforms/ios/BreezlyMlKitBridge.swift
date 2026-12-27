@@ -10,9 +10,26 @@ public final class BreezlyMlKitModelHelper {
 
     public init() {}
 
+    private static func isRegionSubtag(_ subtag: Substring) -> Bool {
+        if subtag.count == 2 {
+            return subtag.allSatisfy { ch in
+                guard let ascii = ch.asciiValue else { return false }
+                return ascii >= UInt8(ascii: "a") && ascii <= UInt8(ascii: "z")
+            }
+        }
+        if subtag.count == 3 {
+            return subtag.allSatisfy { ch in
+                guard let ascii = ch.asciiValue else { return false }
+                return ascii >= UInt8(ascii: "0") && ascii <= UInt8(ascii: "9")
+            }
+        }
+        return false
+    }
+
     /// Resolves a BCP-47 tag (e.g. "pl", "en-US", "zh-Hans") to an ML Kit `TranslateLanguage`.
-    /// Strips region subtags (2 letters / 3 digits) and maps "zh-Hans" to Simplified Chinese
-    /// (`zh`), without silently downgrading distinct 4-letter scripts such as "zh-Hant".
+    /// Strips region subtags (2 ASCII letters / 3 UN M.49 digits) and maps "zh-Hans" to Simplified
+    /// Chinese (`zh`), without silently downgrading distinct scripts (e.g. "zh-Hant") or extlang
+    /// subtags (e.g. "zh-yue").
     public static func resolveLanguage(_ tag: String) -> TranslateLanguage? {
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -31,7 +48,7 @@ public final class BreezlyMlKitModelHelper {
             return supportedLanguages.contains(.chinese) ? .chinese : nil
         }
         let parts = lower.split(separator: "-")
-        if parts.count >= 2 && (parts[1].count == 2 || parts[1].count == 3) {
+        if parts.count >= 2 && isRegionSubtag(parts[1]) {
             let base = TranslateLanguage(rawValue: String(parts[0]))
             if supportedLanguages.contains(base) {
                 return base
@@ -58,6 +75,7 @@ public final class BreezlyMlKitModelHelper {
         requireWifi: Bool = true,
         allowsBackgroundDownloading: Bool = true
     ) async throws {
+        try Task.checkCancellation()
         guard let src = Self.resolveLanguage(source),
               let dst = Self.resolveLanguage(target),
               src != dst else {
@@ -90,6 +108,7 @@ public final class BreezlyMlKitModelHelper {
     }
 
     /// Deletes a downloaded language model (~30 MB) to reclaim device storage.
+    /// Callers must ensure no active Breezly C++ translation or download is using this language.
     public func deleteDownloadedLanguage(_ tag: String) async throws {
         guard let lang = Self.resolveLanguage(tag), lang != .english else {
             return

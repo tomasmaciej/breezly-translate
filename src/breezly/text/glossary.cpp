@@ -17,6 +17,125 @@ namespace {
 constexpr std::string_view kGlossaryTokenPrefix = "__BREEZLY_GLOSSARY_";
 constexpr std::string_view kGlossaryTokenSuffix = "__";
 
+// Single-arena left-child / right-sibling byte Trie for O(token_len) skip-token matching.
+// Eliminates O(P^2) linear scans when thousands of placeholders share a common prefix.
+class SkipTokenTrie {
+   public:
+    void build(const std::vector<std::string>& tokens) {
+        std::size_t total_bytes = 0;
+        for (const auto& tok : tokens) {
+            total_bytes += tok.size();
+        }
+        if (total_bytes == 0) {
+            return;
+        }
+        nodes_.reserve(std::min<std::size_t>(total_bytes + 1, 65536));
+        nodes_.emplace_back();  // Index 0 = dummy root sentinel.
+        for (const auto& tok : tokens) {
+            if (tok.empty()) {
+                continue;
+            }
+            has_any_ = true;
+            const auto first_b = static_cast<unsigned char>(tok[0]);
+            std::size_t curr = root_child_[first_b];
+            if (curr == 0) {
+                curr = nodes_.size();
+                nodes_.push_back(Node{0, 0, first_b, false});
+                root_child_[first_b] = curr;
+            }
+            for (std::size_t k = 1; k < tok.size(); ++k) {
+                const auto b = static_cast<unsigned char>(tok[k]);
+                std::size_t child = nodes_[curr].first_child;
+                while (child != 0 && nodes_[child].byte != b) {
+                    child = nodes_[child].next_sibling;
+                }
+                if (child == 0) {
+                    child = nodes_.size();
+                    const std::size_t prev_first = nodes_[curr].first_child;
+                    nodes_.push_back(Node{0, prev_first, b, false});
+                    nodes_[curr].first_child = child;
+                }
+                curr = child;
+            }
+            nodes_[curr].is_terminal = true;
+        }
+    }
+
+    [[nodiscard]] bool empty() const noexcept {
+        return !has_any_;
+    }
+
+    [[nodiscard]] std::size_t longest_match(std::string_view text, std::size_t pos) const noexcept {
+        if (!has_any_ || pos >= text.size()) {
+            return 0;
+        }
+        std::size_t curr = root_child_[static_cast<unsigned char>(text[pos])];
+        if (curr == 0) {
+            return 0;
+        }
+        std::size_t best_len = nodes_[curr].is_terminal ? 1 : 0;
+        std::size_t scan = pos + 1;
+        while (scan < text.size()) {
+            const auto b = static_cast<unsigned char>(text[scan]);
+            std::size_t child = nodes_[curr].first_child;
+            while (child != 0 && nodes_[child].byte != b) {
+                child = nodes_[child].next_sibling;
+            }
+            if (child == 0) {
+                break;
+            }
+            curr = child;
+            ++scan;
+            if (nodes_[curr].is_terminal) {
+                best_len = scan - pos;
+            }
+        }
+        return best_len;
+    }
+
+    [[nodiscard]] bool starts_at(std::string_view text, std::size_t pos) const noexcept {
+        if (!has_any_ || pos >= text.size()) {
+            return false;
+        }
+        std::size_t curr = root_child_[static_cast<unsigned char>(text[pos])];
+        if (curr == 0) {
+            return false;
+        }
+        if (nodes_[curr].is_terminal) {
+            return true;
+        }
+        std::size_t scan = pos + 1;
+        while (scan < text.size()) {
+            const auto b = static_cast<unsigned char>(text[scan]);
+            std::size_t child = nodes_[curr].first_child;
+            while (child != 0 && nodes_[child].byte != b) {
+                child = nodes_[child].next_sibling;
+            }
+            if (child == 0) {
+                return false;
+            }
+            curr = child;
+            if (nodes_[curr].is_terminal) {
+                return true;
+            }
+            ++scan;
+        }
+        return false;
+    }
+
+   private:
+    struct Node {
+        std::size_t first_child = 0;
+        std::size_t next_sibling = 0;
+        unsigned char byte = 0;
+        bool is_terminal = false;
+    };
+
+    std::array<std::size_t, 256> root_child_{};
+    std::vector<Node> nodes_;
+    bool has_any_ = false;
+};
+
 std::uint32_t decode_utf8(std::string_view text, std::size_t& idx) noexcept {
     if (idx >= text.size()) {
         return 0;
@@ -135,10 +254,26 @@ bool is_word_codepoint(std::uint32_t cp) noexcept {
     if (cp >= 0x00C0 && cp <= 0x024F && cp != 0x00D7 && cp != 0x00F7) {
         return true;
     }
+    // Combining diacritical marks (preserves NFD word boundaries, e.g. "cafe\u0301").
+    if ((cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+        (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+        (cp >= 0xFE20 && cp <= 0xFE2F)) {
+        return true;
+    }
+    // Greek, Cyrillic, Hebrew, Arabic, Devanagari, Latin Extended Additional, Hangul.
     if (cp >= 0x0370 && cp <= 0x04FF) {
         return true;
     }
+    if ((cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0x0600 && cp <= 0x06FF) ||
+        (cp >= 0x0750 && cp <= 0x077F) ||
+        (cp >= 0x0900 && cp <= 0x097F && !(cp >= 0x0964 && cp <= 0x0970))) {
+        return true;
+    }
     if (cp >= 0x1E00 && cp <= 0x1EFF) {
+        return true;
+    }
+    if ((cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) ||
+        (cp >= 0xAC00 && cp <= 0xD7AF)) {
         return true;
     }
     return false;
@@ -340,25 +475,17 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
         return MaskedText{std::string(text), {}};
     }
 
-    // Precompute O(1) first-byte bitmask for skip_tokens and O(1) fast-path flags for token
-    // collision detection so normal inputs never re-scan text/rules on every match.
-    std::array<std::uint64_t, 4> skip_first_byte{};
-    bool has_skip_tokens = false;
+    SkipTokenTrie skip_trie;
     bool skip_has_token_prefix = false;
-    for (const auto& skip : skip_tokens) {
-        if (!skip.empty()) {
-            has_skip_tokens = true;
-            const auto b = static_cast<unsigned char>(skip[0]);
-            skip_first_byte[b >> 6] |= (std::uint64_t{1} << (b & 63));
+    if (!skip_tokens.empty()) {
+        skip_trie.build(skip_tokens);
+        for (const auto& skip : skip_tokens) {
             if (!skip_has_token_prefix && contains_token_prefix(skip)) {
                 skip_has_token_prefix = true;
+                break;
             }
         }
     }
-    const auto has_skip_first = [&](char c) noexcept -> bool {
-        const auto b = static_cast<unsigned char>(c);
-        return (skip_first_byte[b >> 6] & (std::uint64_t{1} << (b & 63))) != 0;
-    };
 
     const bool text_has_token_prefix = contains_token_prefix(text);
     const bool any_collision_possible =
@@ -381,19 +508,6 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
         }
     }
 
-    const auto starts_with_skip_token = [&](std::size_t pos) noexcept -> bool {
-        if (!has_skip_tokens || pos >= text.size() || !has_skip_first(text[pos])) {
-            return false;
-        }
-        for (const auto& skip : skip_tokens) {
-            if (!skip.empty() && pos + skip.size() <= text.size() &&
-                text.substr(pos, skip.size()) == skip) {
-                return true;
-            }
-        }
-        return false;
-    };
-
     std::string out;
     std::unordered_map<std::string, std::string> replacements;
     std::size_t next_id = 0;
@@ -404,14 +518,8 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
     std::size_t last_skip_end = std::string_view::npos;
 
     while (i < text.size()) {
-        if (has_skip_tokens && has_skip_first(text[i])) {
-            std::size_t best_skip_len = 0;
-            for (const auto& skip : skip_tokens) {
-                if (skip.size() > best_skip_len && i + skip.size() <= text.size() &&
-                    text.substr(i, skip.size()) == skip) {
-                    best_skip_len = skip.size();
-                }
-            }
+        if (!skip_trie.empty()) {
+            const std::size_t best_skip_len = skip_trie.longest_match(text, i);
             if (best_skip_len > 0) {
                 i += best_skip_len;
                 last_skip_end = i;
@@ -479,7 +587,7 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
                         if (!left_ok) {
                             continue;
                         }
-                        if (scan_pos < text.size() && !starts_with_skip_token(scan_pos)) {
+                        if (scan_pos < text.size() && !skip_trie.starts_at(text, scan_pos)) {
                             std::size_t after = scan_pos;
                             if (is_word_codepoint(decode_utf8(text, after))) {
                                 continue;
@@ -493,7 +601,7 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
             }
 
             if (scan_pos >= text.size() || trie_[node].children.empty() ||
-                starts_with_skip_token(scan_pos)) {
+                skip_trie.starts_at(text, scan_pos)) {
                 break;
             }
             const auto next_b = static_cast<unsigned char>(text[scan_pos]);

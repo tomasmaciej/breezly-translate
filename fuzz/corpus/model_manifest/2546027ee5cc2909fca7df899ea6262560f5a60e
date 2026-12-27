@@ -1,0 +1,7 @@
+[model.en-pl]
+engine = bergamot
+6ersion##############################airs = en->pl
+model = en-pl/model.bin##### = 9.2.0
+pairs = en->pl
+model = en-pl/model.bin
+vocab = en-pl96

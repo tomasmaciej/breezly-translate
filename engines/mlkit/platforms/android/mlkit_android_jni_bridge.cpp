@@ -171,6 +171,7 @@ struct JniCancelState {
     AndroidMlKitContext* ctx = nullptr;
     jlong op_id = 0;
     std::mutex mu;
+    bool armed = false;
     bool finished = false;
     std::atomic<bool> cancelled{false};
 };
@@ -182,7 +183,7 @@ void jni_on_cancel(void* arg) {
     }
     st->cancelled.store(true, std::memory_order_release);
     std::lock_guard lk(st->mu);
-    if (st->finished) {
+    if (!st->armed || st->finished) {
         return;
     }
     JniEnvScope scope(st->ctx->jvm);
@@ -211,6 +212,18 @@ class JniCancelScope {
 
     ~JniCancelScope() {
         finish();
+    }
+
+    // Arms JNI cancel propagation right before entering Java/Kotlin. Returns false if already
+    // cancelled so callers can abort without leaking a stale opId into earlyCancelledOps.
+    [[nodiscard]] bool arm_unless_cancelled() noexcept {
+        std::lock_guard lk(state_.mu);
+        if (state_.cancelled.load(std::memory_order_acquire) ||
+            (cancel_ && cancel_->is_cancelled && cancel_->is_cancelled(cancel_->ctx))) {
+            return false;
+        }
+        state_.armed = true;
+        return true;
     }
 
     void finish() noexcept {
@@ -333,7 +346,7 @@ int jni_ensure_downloaded_impl(void* user_data, const char* source_lang, const c
                                  ctx->cancel_operation_mid != nullptr;
     const jlong op_id = use_cancellable ? allocate_op_id(ctx) : 0;
     JniCancelScope cancel_scope(ctx, op_id, use_cancellable ? cancel : nullptr);
-    if (cancel_scope.is_cancelled()) {
+    if (!cancel_scope.arm_unless_cancelled()) {
         return kMlKitCBridgeCancelled;
     }
 
@@ -423,7 +436,7 @@ int jni_translate_impl(void* user_data, const char* source_lang, const char* tar
                                  ctx->cancel_operation_mid != nullptr;
     const jlong op_id = use_cancellable ? allocate_op_id(ctx) : 0;
     JniCancelScope cancel_scope(ctx, op_id, use_cancellable ? cancel : nullptr);
-    if (cancel_scope.is_cancelled()) {
+    if (!cancel_scope.arm_unless_cancelled()) {
         return kMlKitCBridgeCancelled;
     }
 
