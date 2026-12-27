@@ -221,8 +221,35 @@ std::uint32_t fold_codepoint(std::uint32_t cp) noexcept {
             return cp + 1;
         }
     }
+    if (cp == 0x01A0 || cp == 0x01AF || cp == 0x0218 || cp == 0x021A) {
+        return cp + 1;  // Vietnamese Ơ/Ư, Romanian Ș/Ț
+    }
+    if (cp >= 0x0391 && cp <= 0x03AB && cp != 0x03A2) {
+        return cp + 0x20;  // Greek Α-Ϋ -> α-ϋ
+    }
+    switch (cp) {
+        case 0x0386:
+            return 0x03AC;  // Ά -> ά
+        case 0x0388:
+            return 0x03AD;  // Έ -> έ
+        case 0x0389:
+            return 0x03AE;  // Ή -> ή
+        case 0x038A:
+            return 0x03AF;  // Ί -> ί
+        case 0x038C:
+            return 0x03CC;  // Ό -> ό
+        case 0x038E:
+            return 0x03CD;  // Ύ -> ύ
+        case 0x038F:
+            return 0x03CE;  // Ώ -> ώ
+        default:
+            break;
+    }
     if (cp == 0x1E9E) {
         return 0x00DF;  // ẞ -> ß
+    }
+    if (cp >= 0x1EA0 && cp <= 0x1EF8 && (cp % 2 == 0)) {
+        return cp + 1;  // Vietnamese Latin Extended Additional Ạ-Ỹ -> ạ-ỹ
     }
     if (cp >= 0x0400 && cp <= 0x040F) {
         return cp + 0x50;  // Cyrillic Ѐ-Џ including Ё, Є, І, Ї -> ѐ-џ
@@ -318,7 +345,10 @@ void collect_existing_glossary_ids(std::string_view sv, std::unordered_set<std::
         while (num_end < sv.size() && sv[num_end] >= '0' && sv[num_end] <= '9') {
             ++num_end;
         }
-        if (num_end > num_start && sv.substr(num_end).starts_with(kGlossaryTokenSuffix)) {
+        if (num_end > num_start) {
+            // Reserve every "<prefix><digits>" regardless of whether "__" follows, so an emitted
+            // glossary token right after "__BREEZLY_GLOSSARY_0" or "__BREEZLY_GLOSSARY_0_" cannot
+            // complete a colliding token prefix and corrupt restoration.
             std::size_t id = 0;
             const auto [ptr, ec] = std::from_chars(sv.data() + num_start, sv.data() + num_end, id);
             if (ec == std::errc{} && ptr == sv.data() + num_end) {

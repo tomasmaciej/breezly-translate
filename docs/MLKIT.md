@@ -93,7 +93,10 @@ to `proguard-rules.pro`:
 - **Cooperative `std::stop_token` cancellation:** `ensureDownloadedCancellable` and
   `translateUtf8Cancellable` register a per-operation latch unblocked immediately by
   `cancelOperation(opId)` when C++ requests cancellation, while keeping `Translator` references and
-  download counters pinned until the underlying ML Kit `Task` completes.
+  download counters pinned until the underlying ML Kit `Task` completes. Note that Google Play
+  Services ML Kit does not expose a native cancellation API for queued model downloads (e.g.
+  `requireWifi = true` while offline), so `deleteDownloadedLanguage()` for that language remains
+  blocked until the underlying SDK `Task` settles.
 - **Deletion vs. in-flight safety:** `deleteDownloadedLanguage()` refuses to delete a language
   model while any download or translation using that language is in flight.
 - **Strict script handling:** Both mobile bridges map `zh-Hans` to ML Kit's Simplified Chinese

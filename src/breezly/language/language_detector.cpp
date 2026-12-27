@@ -152,6 +152,270 @@ bool is_other_latin_specific(std::uint32_t low) noexcept {
     }
 }
 
+bool is_combining_diacritic(std::uint32_t cp) noexcept {
+    return (cp >= 0x0300 && cp <= 0x036F) || (cp >= 0x1AB0 && cp <= 0x1AFF) ||
+           (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) ||
+           (cp >= 0xFE20 && cp <= 0xFE2F);
+}
+
+// Composes common NFD (base letter + combining diacritic) sequences into lowercase NFC
+// codepoints so macOS/iOS NFD text preserves diacritic weights and lexicon matching.
+std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
+                                std::uint32_t mark) noexcept {
+    switch (mark) {
+        case 0x0300:  // grave
+            switch (base_low) {
+                case 'a':
+                    return 0x00E0;  // à
+                case 'e':
+                    return 0x00E8;  // è
+                case 'i':
+                    return 0x00EC;  // ì
+                case 'o':
+                    return 0x00F2;  // ò
+                case 'u':
+                    return 0x00F9;  // ù
+                default:
+                    return 0;
+            }
+        case 0x0301:  // acute
+            switch (base_low) {
+                case 'a':
+                    return 0x00E1;  // á
+                case 'c':
+                    return 0x0107;  // ć
+                case 'e':
+                    return 0x00E9;  // é
+                case 'i':
+                    return 0x00ED;  // í
+                case 'l':
+                    return 0x013A;  // ĺ
+                case 'n':
+                    return 0x0144;  // ń
+                case 'o':
+                    return 0x00F3;  // ó
+                case 'r':
+                    return 0x0155;  // ŕ
+                case 's':
+                    return 0x015B;  // ś
+                case 'u':
+                    return 0x00FA;  // ú
+                case 'y':
+                    return 0x00FD;  // ý
+                case 'z':
+                    return 0x017A;  // ź
+                default:
+                    return 0;
+            }
+        case 0x0302:  // circumflex
+            switch (base_low) {
+                case 'a':
+                    return 0x00E2;  // â
+                case 'e':
+                    return 0x00EA;  // ê
+                case 'i':
+                    return 0x00EE;  // î
+                case 'o':
+                    return 0x00F4;  // ô
+                case 'u':
+                    return 0x00FB;  // û
+                default:
+                    return 0;
+            }
+        case 0x0303:  // tilde
+            switch (base_low) {
+                case 'a':
+                    return 0x00E3;  // ã
+                case 'n':
+                    return 0x00F1;  // ñ
+                case 'o':
+                    return 0x00F5;  // õ
+                default:
+                    return 0;
+            }
+        case 0x0304:  // macron
+            switch (base_low) {
+                case 'a':
+                    return 0x0101;  // ā
+                case 'e':
+                    return 0x0113;  // ē
+                case 'i':
+                    return 0x012B;  // ī
+                case 'u':
+                    return 0x016B;  // ū
+                default:
+                    return 0;
+            }
+        case 0x0306:  // breve
+            switch (base_low) {
+                case 'a':
+                    return 0x0103;  // ă
+                case 'g':
+                    return 0x011F;  // ğ
+                default:
+                    return 0;
+            }
+        case 0x0307:  // dot above
+            if (was_upper_i) {
+                return 0x0130;  // Turkish İ (I + U+0307)
+            }
+            switch (base_low) {
+                case 'e':
+                    return 0x0117;  // ė
+                case 'z':
+                    return 0x017C;  // ż
+                default:
+                    return 0;
+            }
+        case 0x0308:  // diaeresis / umlaut
+            switch (base_low) {
+                case 'a':
+                    return 0x00E4;  // ä
+                case 'e':
+                    return 0x00EB;  // ë
+                case 'i':
+                    return 0x00EF;  // ï
+                case 'o':
+                    return 0x00F6;  // ö
+                case 'u':
+                    return 0x00FC;  // ü
+                case 'y':
+                    return 0x00FF;  // ÿ
+                default:
+                    return 0;
+            }
+        case 0x030A:  // ring above
+            switch (base_low) {
+                case 'a':
+                    return 0x00E5;  // å
+                case 'u':
+                    return 0x016F;  // ů
+                default:
+                    return 0;
+            }
+        case 0x030B:  // double acute
+            switch (base_low) {
+                case 'o':
+                    return 0x0151;  // ő
+                case 'u':
+                    return 0x0171;  // ű
+                default:
+                    return 0;
+            }
+        case 0x030C:  // caron
+            switch (base_low) {
+                case 'c':
+                    return 0x010D;  // č
+                case 'd':
+                    return 0x010F;  // ď
+                case 'e':
+                    return 0x011B;  // ě
+                case 'l':
+                    return 0x013E;  // ľ
+                case 'n':
+                    return 0x0148;  // ň
+                case 'r':
+                    return 0x0159;  // ř
+                case 's':
+                    return 0x0161;  // š
+                case 't':
+                    return 0x0165;  // ť
+                case 'z':
+                    return 0x017E;  // ž
+                default:
+                    return 0;
+            }
+        case 0x031B:  // horn (Vietnamese)
+            switch (base_low) {
+                case 'o':
+                    return 0x01A1;  // ơ
+                case 'u':
+                    return 0x01B0;  // ư
+                default:
+                    return 0;
+            }
+        case 0x0323:  // dot below (Vietnamese)
+            switch (base_low) {
+                case 'a':
+                    return 0x1EA1;  // ạ
+                case 'e':
+                    return 0x1EB9;  // ẹ
+                case 'i':
+                    return 0x1ECB;  // ị
+                case 'o':
+                    return 0x1ECD;  // ọ
+                case 'u':
+                    return 0x1EE5;  // ụ
+                case 'y':
+                    return 0x1EF5;  // ỵ
+                default:
+                    return 0;
+            }
+        case 0x0326:  // comma below (Romanian)
+            switch (base_low) {
+                case 's':
+                    return 0x0219;  // ș
+                case 't':
+                    return 0x021B;  // ț
+                default:
+                    return 0;
+            }
+        case 0x0327:  // cedilla
+            switch (base_low) {
+                case 'c':
+                    return 0x00E7;  // ç
+                case 'g':
+                    return 0x0123;  // ģ
+                case 'k':
+                    return 0x0137;  // ķ
+                case 'l':
+                    return 0x013C;  // ļ
+                case 'n':
+                    return 0x0146;  // ņ
+                case 's':
+                    return 0x015F;  // ş
+                case 't':
+                    return 0x0163;  // ţ
+                default:
+                    return 0;
+            }
+        case 0x0328:  // ogonek
+            switch (base_low) {
+                case 'a':
+                    return 0x0105;  // ą
+                case 'e':
+                    return 0x0119;  // ę
+                case 'i':
+                    return 0x012F;  // į
+                case 'u':
+                    return 0x0173;  // ų
+                default:
+                    return 0;
+            }
+        default:
+            return 0;
+    }
+}
+
+std::uint32_t compose_cyrillic_nfd(std::uint32_t base_low, std::uint32_t mark) noexcept {
+    if (mark == 0x0306) {
+        if (base_low == 0x0438) {
+            return 0x0439;  // и + U+0306 -> й
+        }
+        if (base_low == 0x0443) {
+            return 0x045E;  // у + U+0306 -> ў
+        }
+    } else if (mark == 0x0308) {
+        if (base_low == 0x0435) {
+            return 0x0451;  // е + U+0308 -> ё
+        }
+        if (base_low == 0x0456) {
+            return 0x0457;  // і + U+0308 -> ї
+        }
+    }
+    return 0;
+}
+
 std::uint32_t to_lower_cyrillic(std::uint32_t cp) noexcept {
     if (cp >= 0x0410 && cp <= 0x042F) {
         return cp + 0x20;  // А-Я -> а-я
@@ -636,15 +900,142 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     std::vector<std::string> devanagari_words;
     std::string current_devanagari_word;
 
+    bool has_pending_latin = false;
+    std::uint32_t pending_latin_cp = 0;
+    bool pending_latin_was_upper_i = false;
+    bool has_pending_cyrillic = false;
+    std::uint32_t pending_cyrillic_cp = 0;
+
+    auto commit_pending_latin = [&]() {
+        if (!has_pending_latin) {
+            return;
+        }
+        const std::uint32_t low = pending_latin_cp;
+        has_pending_latin = false;
+        pending_latin_was_upper_i = false;
+        append_utf8(current_latin_word, low);
+        if (is_other_latin_specific(low)) {
+            ++other_latin_specific;
+            return;
+        }
+        switch (low) {
+            case 0x0105:  // ą
+            case 0x0107:  // ć
+            case 0x0119:  // ę
+            case 0x0142:  // ł
+            case 0x0144:  // ń
+            case 0x015B:  // ś
+            case 0x017A:  // ź
+            case 0x017C:  // ż
+                scores["pl"] += 4.5;
+                break;
+            case 0x00DF:  // ß
+                scores["de"] += 5.5;
+                break;
+            case 0x00E4:  // ä
+            case 0x00F6:  // ö
+                scores["de"] += 3.0;
+                break;
+            case 0x00FC:  // ü
+                scores["de"] += 2.8;
+                scores["es"] += 0.4;
+                break;
+            case 0x00F1:  // ñ
+                scores["es"] += 5.5;
+                break;
+            case 0x00E3:  // ã
+            case 0x00F5:  // õ
+                scores["pt"] += 5.5;
+                break;
+            case 0x0153:  // œ
+                scores["fr"] += 5.5;
+                break;
+            case 0x00E7:  // ç
+                scores["fr"] += 1.8;
+                scores["pt"] += 1.8;
+                break;
+            case 0x00E8:  // è
+                scores["fr"] += 2.0;
+                scores["it"] += 2.0;
+                break;
+            case 0x00EC:  // ì
+            case 0x00F2:  // ò
+                scores["it"] += 3.5;
+                break;
+            case 0x00E0:  // à
+            case 0x00F9:  // ù
+                scores["fr"] += 1.5;
+                scores["it"] += 1.5;
+                break;
+            case 0x00EA:  // ê
+            case 0x00E2:  // â
+            case 0x00F4:  // ô
+                scores["fr"] += 1.8;
+                scores["pt"] += 1.8;
+                break;
+            case 0x00EB:  // ë
+            case 0x00EF:  // ï
+            case 0x00EE:  // î
+            case 0x00FB:  // û
+                scores["fr"] += 2.5;
+                break;
+            case 0x00E9:  // é
+                scores["fr"] += 1.4;
+                scores["es"] += 0.7;
+                scores["pt"] += 0.7;
+                scores["it"] += 0.5;
+                break;
+            case 0x00F3:  // ó
+                scores["pl"] += 1.2;
+                scores["es"] += 1.2;
+                scores["pt"] += 0.8;
+                break;
+            case 0x00E1:  // á
+            case 0x00ED:  // í
+            case 0x00FA:  // ú
+                scores["es"] += 1.0;
+                scores["pt"] += 1.0;
+                break;
+            default:
+                break;
+        }
+    };
+
+    auto commit_pending_cyrillic = [&]() {
+        if (!has_pending_cyrillic) {
+            return;
+        }
+        const std::uint32_t low = pending_cyrillic_cp;
+        has_pending_cyrillic = false;
+        append_utf8(current_cyrillic_word, low);
+        if (low == 0x0454 || low == 0x0457 || low == 0x0491) {
+            ++uk_exclusive;
+        } else if (low == 0x0456) {
+            ++cyrillic_i;
+        } else if (low == 0x044B || low == 0x044D || low == 0x0451) {
+            ++cyrillic_ru_be;
+        } else if (is_cyrillic_other_specific(low)) {
+            ++cyrillic_other_specific;
+        }
+    };
+
     auto flush_word = [](std::string& cur, std::vector<std::string>& out) {
         if (!cur.empty()) {
             out.push_back(std::move(cur));
             cur.clear();
         }
     };
-    auto flush_all_words = [&]() {
+    auto flush_latin = [&]() {
+        commit_pending_latin();
         flush_word(current_latin_word, latin_words);
+    };
+    auto flush_cyrillic = [&]() {
+        commit_pending_cyrillic();
         flush_word(current_cyrillic_word, cyrillic_words);
+    };
+    auto flush_all_words = [&]() {
+        flush_latin();
+        flush_cyrillic();
         flush_word(current_arabic_word, arabic_words);
         flush_word(current_devanagari_word, devanagari_words);
     };
@@ -663,131 +1054,59 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             continue;
         }
 
-        if (is_latin_letter(cp)) {
-            flush_word(current_cyrillic_word, cyrillic_words);
-            flush_word(current_arabic_word, arabic_words);
-            flush_word(current_devanagari_word, devanagari_words);
-            ++latin_count;
-            const std::uint32_t low = to_lower_latin(cp);
-            append_utf8(current_latin_word, low);
-
-            if (is_other_latin_specific(low)) {
-                ++other_latin_specific;
+        // Compose NFD combining diacritics with the preceding Latin or Cyrillic letter instead of
+        // breaking words mid-token (e.g. macOS/iOS NFD text).
+        if (is_combining_diacritic(cp)) {
+            if (has_pending_latin) {
+                const std::uint32_t composed =
+                    compose_latin_nfd(pending_latin_cp, pending_latin_was_upper_i, cp);
+                if (composed != 0) {
+                    pending_latin_cp = composed;
+                    pending_latin_was_upper_i = false;
+                }
                 continue;
             }
-
-            // Diacritic weights
-            switch (low) {
-                case 0x0105:  // ą
-                case 0x0107:  // ć
-                case 0x0119:  // ę
-                case 0x0142:  // ł
-                case 0x0144:  // ń
-                case 0x015B:  // ś
-                case 0x017A:  // ź
-                case 0x017C:  // ż
-                    scores["pl"] += 4.5;
-                    break;
-                case 0x00DF:  // ß
-                    scores["de"] += 5.5;
-                    break;
-                case 0x00E4:  // ä
-                case 0x00F6:  // ö
-                    scores["de"] += 3.0;
-                    break;
-                case 0x00FC:  // ü
-                    scores["de"] += 2.8;
-                    scores["es"] += 0.4;
-                    break;
-                case 0x00F1:  // ñ
-                    scores["es"] += 5.5;
-                    break;
-                case 0x00E3:  // ã
-                case 0x00F5:  // õ
-                    scores["pt"] += 5.5;
-                    break;
-                case 0x0153:  // œ
-                    scores["fr"] += 5.5;
-                    break;
-                case 0x00E7:  // ç
-                    scores["fr"] += 1.8;
-                    scores["pt"] += 1.8;
-                    break;
-                case 0x00E8:  // è
-                    scores["fr"] += 2.0;
-                    scores["it"] += 2.0;
-                    break;
-                case 0x00EC:  // ì
-                case 0x00F2:  // ò
-                    scores["it"] += 3.5;
-                    break;
-                case 0x00E0:  // à
-                case 0x00F9:  // ù
-                    scores["fr"] += 1.5;
-                    scores["it"] += 1.5;
-                    break;
-                case 0x00EA:  // ê
-                case 0x00E2:  // â
-                case 0x00F4:  // ô
-                    scores["fr"] += 1.8;
-                    scores["pt"] += 1.8;
-                    break;
-                case 0x00EB:  // ë
-                case 0x00EF:  // ï
-                case 0x00EE:  // î
-                case 0x00FB:  // û
-                    scores["fr"] += 2.5;
-                    break;
-                case 0x00E9:  // é
-                    scores["fr"] += 1.4;
-                    scores["es"] += 0.7;
-                    scores["pt"] += 0.7;
-                    scores["it"] += 0.5;
-                    break;
-                case 0x00F3:  // ó
-                    scores["pl"] += 1.2;
-                    scores["es"] += 1.2;
-                    scores["pt"] += 0.8;
-                    break;
-                case 0x00E1:  // á
-                case 0x00ED:  // í
-                case 0x00FA:  // ú
-                    scores["es"] += 1.0;
-                    scores["pt"] += 1.0;
-                    break;
-                default:
-                    break;
+            if (has_pending_cyrillic) {
+                const std::uint32_t composed = compose_cyrillic_nfd(pending_cyrillic_cp, cp);
+                if (composed != 0) {
+                    pending_cyrillic_cp = composed;
+                }
+                continue;
             }
             continue;
         }
 
-        flush_word(current_latin_word, latin_words);
+        if (is_latin_letter(cp)) {
+            flush_cyrillic();
+            flush_word(current_arabic_word, arabic_words);
+            flush_word(current_devanagari_word, devanagari_words);
+            commit_pending_latin();
+            ++latin_count;
+            pending_latin_cp = to_lower_latin(cp);
+            pending_latin_was_upper_i = (cp == 'I');
+            has_pending_latin = true;
+            continue;
+        }
+
+        flush_latin();
 
         if (cp >= 0x0400 && cp <= 0x04FF) {
             flush_word(current_arabic_word, arabic_words);
             flush_word(current_devanagari_word, devanagari_words);
+            commit_pending_cyrillic();
             ++cyrillic_count;
-            const std::uint32_t low = to_lower_cyrillic(cp);
-            append_utf8(current_cyrillic_word, low);
-            if (low == 0x0454 || low == 0x0457 || low == 0x0491) {
-                ++uk_exclusive;
-            } else if (low == 0x0456) {
-                ++cyrillic_i;
-            } else if (low == 0x044B || low == 0x044D || low == 0x0451) {
-                ++cyrillic_ru_be;
-            } else if (is_cyrillic_other_specific(low)) {
-                ++cyrillic_other_specific;
-            }
+            pending_cyrillic_cp = to_lower_cyrillic(cp);
+            has_pending_cyrillic = true;
             continue;
         }
 
         if (is_arabic_diacritic_or_tatweel(cp)) {
-            flush_word(current_cyrillic_word, cyrillic_words);
+            flush_cyrillic();
             flush_word(current_devanagari_word, devanagari_words);
             continue;
         }
         if (is_arabic_standard_letter(cp) || is_arabic_extended_letter(cp)) {
-            flush_word(current_cyrillic_word, cyrillic_words);
+            flush_cyrillic();
             flush_word(current_devanagari_word, devanagari_words);
             ++arabic_count;
             append_utf8(current_arabic_word, cp);
@@ -802,7 +1121,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         }
 
         if (cp >= 0x0900 && cp <= 0x097F && !(cp >= 0x0964 && cp <= 0x0970)) {
-            flush_word(current_cyrillic_word, cyrillic_words);
+            flush_cyrillic();
             flush_word(current_arabic_word, arabic_words);
             if (!is_devanagari_combining_mark(cp)) {
                 ++devanagari_count;
@@ -816,7 +1135,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             continue;
         }
 
-        flush_word(current_cyrillic_word, cyrillic_words);
+        flush_cyrillic();
         flush_word(current_arabic_word, arabic_words);
         flush_word(current_devanagari_word, devanagari_words);
 
@@ -906,15 +1225,6 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             if (shared_lex.other_cyrillic.contains(word)) {
                 other_cyr_evidence += 5.5;
             }
-            if (cyrillic_other_specific == 0 && other_hard_sign == 0 &&
-                !shared_lex.other_cyrillic.contains(word)) {
-                if (has_russian_suffix(word)) {
-                    ru_evidence += 2.2;
-                }
-                if (has_ukrainian_suffix(word)) {
-                    uk_evidence += 2.5;
-                }
-            }
         }
         other_cyr_evidence += static_cast<double>(other_hard_sign) * 5.0;
 
@@ -922,6 +1232,16 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         const bool mixed_belarusian_signature =
             !has_other_cyr_script && uk_exclusive == 0 && cyrillic_i > 0 && cyrillic_ru_be > 0;
         if (!has_other_cyr_script && !mixed_belarusian_signature) {
+            for (const auto& word : cyrillic_words) {
+                if (!shared_lex.other_cyrillic.contains(word)) {
+                    if (has_russian_suffix(word)) {
+                        ru_evidence += 2.2;
+                    }
+                    if (has_ukrainian_suffix(word)) {
+                        uk_evidence += 2.5;
+                    }
+                }
+            }
             ru_evidence += static_cast<double>(cyrillic_ru_be + ru_hard_sign) * 4.0;
             uk_evidence +=
                 static_cast<double>(uk_exclusive) * 5.0 + static_cast<double>(cyrillic_i) * 3.5;

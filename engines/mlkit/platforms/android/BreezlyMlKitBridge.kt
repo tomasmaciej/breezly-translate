@@ -297,13 +297,21 @@ class BreezlyMlKitBridge(
         if (isMainThread()) {
             return STATUS_ERROR
         }
+        synchronized(stateLock) {
+            if (deletingLanguages.contains(src) || deletingLanguages.contains(dst)) {
+                return STATUS_NOT_DOWNLOADED
+            }
+        }
         return try {
             val srcReady = isLanguageDownloaded(src)
             val dstReady = isLanguageDownloaded(dst)
-            if (srcReady && dstReady) {
-                return STATUS_DOWNLOADED
-            }
             synchronized(stateLock) {
+                if (deletingLanguages.contains(src) || deletingLanguages.contains(dst)) {
+                    return STATUS_NOT_DOWNLOADED
+                }
+                if (srcReady && dstReady) {
+                    return STATUS_DOWNLOADED
+                }
                 val srcBusy = !srcReady && (activeDownloads[src] ?: 0) > 0
                 val dstBusy = !dstReady && (activeDownloads[dst] ?: 0) > 0
                 if (srcBusy || dstBusy) STATUS_DOWNLOADING else STATUS_NOT_DOWNLOADED

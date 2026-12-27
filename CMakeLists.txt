@@ -332,7 +332,8 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
             incremental_utf8 buffer_limit_and_forced_split state_and_cancellation custom_segmenter
             large_unpunctuated_chunk_linear buggy_or_throwing_segmenter
             quotes_ellipsis_and_cjk_closing multibyte_forced_split_no_spaces
-            mixed_terminator_not_ellipsis unicode_ellipsis_and_cjk_chunk_invariance)
+            mixed_terminator_not_ellipsis unicode_ellipsis_and_cjk_chunk_invariance
+            cjk_multiple_terminators)
         add_test(NAME breezly_stream_${test_name} COMMAND breezly_streaming_tests ${test_name})
         set_tests_properties(breezly_stream_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -350,7 +351,10 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
             glossary_skip_boundary_and_multibyte_longest_match
             placeholder_html_adversarial_linear_time
             glossary_many_placeholders_linear_time
-            glossary_nfd_combining_whole_word)
+            glossary_nfd_combining_whole_word
+            placeholder_and_glossary_prefix_adjacent_no_corruption
+            placeholder_many_custom_literals_linear_time
+            glossary_greek_romanian_vietnamese_case_folding)
         add_test(NAME breezly_text_${test_name} COMMAND breezly_text_tests ${test_name})
         set_tests_properties(breezly_text_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -388,7 +392,8 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
             detect_limits_exceptions_and_regional_order
             detect_regional_ties_normalized_and_unreliable
             detect_unsupported_shared_scripts_calibrated
-            detect_shared_script_ui_and_unsupported_latin)
+            detect_shared_script_ui_and_unsupported_latin
+            detect_cyrillic_word_order_invariance_and_nfd)
         add_test(NAME breezly_detect_${test_name} COMMAND breezly_lang_detect_tests ${test_name})
         set_tests_properties(breezly_detect_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
