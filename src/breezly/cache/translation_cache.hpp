@@ -32,14 +32,17 @@ struct TranslationCacheKey {
     std::string model_id;
     std::string model_version;
     std::string prepared_text;
+    // Canonical signature of active placeholder/glossary token IDs so entries produced under
+    // different masking stages never collide even when prepared_text is byte-identical.
+    std::string token_signature = {};
 
     bool operator==(const TranslationCacheKey&) const = default;
 };
 
 // Thread-safe bounded LRU cache for engine translation outputs.
-// Keyed by normalized language pair, engine/model identity + version, and prepared text
-// (after placeholder protection and glossary masking), so glossary/placeholder changes
-// never collide and restoration still validates placeholders on cache hits.
+// Keyed by normalized language pair, engine/model identity + version, prepared text, and
+// active placeholder/glossary token signature so glossary/placeholder changes never collide
+// and restoration still validates placeholders on cache hits.
 class TranslationCache {
    public:
     explicit TranslationCache(TranslationCacheConfig config = {});

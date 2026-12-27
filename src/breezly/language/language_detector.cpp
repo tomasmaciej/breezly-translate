@@ -558,6 +558,33 @@ bool is_devanagari_non_hindi_specific(std::uint32_t cp) noexcept {
            (cp >= 0x097B && cp <= 0x097F);
 }
 
+bool is_other_script_letter(std::uint32_t cp) noexcept {
+    // Unsupported non-ASCII alphabetic/abugida/syllabic scripts (Armenian, Syriac/Thaana/NKo,
+    // Indic scripts beyond Devanagari, Lao, Tibetan, Myanmar, Georgian, Ethiopic, Cherokee,
+    // Canadian Aboriginal, Khmer, Mongolian, etc.) so sentences in unsupported scripts containing
+    // an English word never receive false 1.0 confidence for English.
+    if ((cp >= 0x0531 && cp <= 0x0556) || (cp >= 0x0560 && cp <= 0x0588)) {
+        return true;  // Armenian
+    }
+    if ((cp >= 0x0700 && cp <= 0x074F) || (cp >= 0x0780 && cp <= 0x08FF)) {
+        return true;  // Syriac, Thaana, NKo, Samaritan, Mandaic, Arabic Extended-A/B
+    }
+    if (cp >= 0x0980 && cp <= 0x0DFF) {
+        return true;  // Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam,
+                      // Sinhala
+    }
+    if (cp >= 0x0E80 && cp <= 0x10FF) {
+        return true;  // Lao, Tibetan, Myanmar, Georgian
+    }
+    if ((cp >= 0x1200 && cp <= 0x137F) || (cp >= 0x13A0 && cp <= 0x18AF)) {
+        return true;  // Ethiopic, Cherokee, UCAS, Ogham, Runic, Khmer, Mongolian
+    }
+    if ((cp >= 0x1C90 && cp <= 0x1CBF) || (cp >= 0x2D00 && cp <= 0x2D2F)) {
+        return true;  // Georgian Extended / Supplement
+    }
+    return false;
+}
+
 bool is_devanagari_hindi_nukta(std::uint32_t cp) noexcept {
     // Nukta (U+093C) and precomposed nukta consonants (क़, ख़, ग़, ज़, ड़, ढ़, फ़) typical of Hindi.
     return cp == 0x093C || (cp >= 0x0958 && cp <= 0x095F);
@@ -984,6 +1011,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     std::size_t hangul_count = 0;
     std::size_t kana_count = 0;
     std::size_t han_count = 0;
+    std::size_t other_script_count = 0;
 
     std::unordered_map<std::string_view, double> scores;
     std::vector<std::string> latin_words;
@@ -1242,23 +1270,27 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
         if ((cp >= 0xAC00 && cp <= 0xD7AF) || (cp >= 0x1100 && cp <= 0x11FF) ||
             (cp >= 0x3130 && cp <= 0x318F)) {
             ++hangul_count;
-        } else if ((cp >= 0x3040 && cp <= 0x309F) || (cp >= 0x30A0 && cp <= 0x30FF)) {
+        } else if ((cp >= 0x3040 && cp <= 0x309F) || (cp >= 0x30A0 && cp <= 0x30FF) ||
+                   (cp >= 0xFF66 && cp <= 0xFF9D)) {
             ++kana_count;
-        } else if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF)) {
+        } else if ((cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+                   (cp >= 0xF900 && cp <= 0xFAFF) || (cp >= 0x20000 && cp <= 0x2FA1F)) {
             ++han_count;
-        } else if (cp >= 0x0370 && cp <= 0x03FF) {
+        } else if ((cp >= 0x0370 && cp <= 0x03FF) || (cp >= 0x1F00 && cp <= 0x1FFF)) {
             ++greek_count;
         } else if (cp >= 0x0590 && cp <= 0x05FF) {
             ++hebrew_count;
         } else if (cp >= 0x0E00 && cp <= 0x0E7F) {
             ++thai_count;
+        } else if (is_other_script_letter(cp)) {
+            ++other_script_count;
         }
     }
     flush_all_words();
 
     const std::size_t total_letters = latin_count + cyrillic_count + greek_count + arabic_count +
                                       hebrew_count + devanagari_count + thai_count + hangul_count +
-                                      kana_count + han_count;
+                                      kana_count + han_count + other_script_count;
     if (total_letters == 0) {
         return LanguageDetectionResult{"und", 0.0f, false, {}};
     }
@@ -1404,6 +1436,9 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     }
     if (thai_count > 0) {
         scores["th"] += static_cast<double>(thai_count) * 3.0;
+    }
+    if (other_script_count > 0) {
+        unattributed_score += static_cast<double>(other_script_count) * 3.0;
     }
 
     // Score Latin-script languages using words, n-grams, and non-supported Latin calibration

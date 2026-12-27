@@ -574,13 +574,13 @@ void placeholder_unicode_right_and_left_boundaries() {
     // Regression for AUD-09: identifier and printf boundaries must be symmetric for non-ASCII
     // Unicode word characters on both left and right sides.
     PlaceholderProtector protector;
-    const std::string glued = "żNPC_001 NPC_001ż cóż%d %są";
+    const std::string glued = "żNPC_001 NPC_001ż cóż%d %są سلام%s 한글NPC_001";
     auto prot_glued = protector.protect(glued);
     CHECK(prot_glued && prot_glued.value().spans.empty());
 
-    const std::string separated = "ż NPC_001 ż, cóż %d %s ą";
+    const std::string separated = "ż NPC_001 ż, cóż %d %s ą، %s";
     auto prot_sep = protector.protect(separated);
-    CHECK(prot_sep && prot_sep.value().spans.size() == 3);
+    CHECK(prot_sep && prot_sep.value().spans.size() == 4);
     CHECK(prot_sep.value().spans[0].original == "NPC_001");
     CHECK(prot_sep.value().spans[1].original == "%d");
     CHECK(prot_sep.value().spans[2].original == "%s");

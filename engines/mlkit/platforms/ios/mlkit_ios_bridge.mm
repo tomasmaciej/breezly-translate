@@ -433,15 +433,21 @@ int ios_ensure_downloaded_cancellable(void* user_data, const char* source_lang,
 
 int ios_translate_impl(void* user_data, const char* source_lang, const char* target_lang,
                        const char* text, std::size_t text_len, char* out_buf, std::size_t out_cap,
-                       std::size_t* out_written, const MlKitCancelToken* cancel) {
+                       std::size_t* out_written, const MlKitOutputSink* sink,
+                       const MlKitCancelToken* cancel) {
     auto* ctx = static_cast<IosMlKitContext*>(user_data);
-    if (!ctx || !source_lang || !target_lang || !out_written || (text_len > 0 && !text)) {
+    const bool use_sink = (sink != nullptr);
+    if (!ctx || !source_lang || !target_lang || (text_len > 0 && !text) ||
+        (use_sink ? !sink->write : !out_written)) {
         return kStatusError;
     }
     if (cancel && cancel->is_cancelled && cancel->is_cancelled(cancel->ctx)) {
         return kStatusCancelled;
     }
     if (text_len == 0) {
+        if (use_sink) {
+            return sink->write(sink->ctx, "", 0) ? kMlKitCBridgeOk : kStatusError;
+        }
         *out_written = 0;
         if (!out_buf || out_cap == 0) {
             return kMlKitCBridgeBufferTooSmall;
@@ -533,6 +539,12 @@ int ios_translate_impl(void* user_data, const char* source_lang, const char* tar
                 }
 
                 const std::size_t out_len = state->utf8_result.size();
+                if (use_sink) {
+                    return sink->write(sink->ctx, out_len > 0 ? state->utf8_result.data() : "",
+                                       out_len)
+                               ? kMlKitCBridgeOk
+                               : kStatusError;
+                }
                 *out_written = out_len;
                 if (!out_buf || out_cap <= out_len) {
                     return kMlKitCBridgeBufferTooSmall;
@@ -555,7 +567,7 @@ int ios_translate(void* user_data, const char* source_lang, const char* target_l
                   const char* text, std::size_t text_len, char* out_buf, std::size_t out_cap,
                   std::size_t* out_written) {
     return ios_translate_impl(user_data, source_lang, target_lang, text, text_len, out_buf, out_cap,
-                              out_written, nullptr);
+                              out_written, nullptr, nullptr);
 }
 
 int ios_translate_cancellable(void* user_data, const char* source_lang, const char* target_lang,
@@ -563,7 +575,14 @@ int ios_translate_cancellable(void* user_data, const char* source_lang, const ch
                               std::size_t out_cap, std::size_t* out_written,
                               const MlKitCancelToken* cancel) {
     return ios_translate_impl(user_data, source_lang, target_lang, text, text_len, out_buf, out_cap,
-                              out_written, cancel);
+                              out_written, nullptr, cancel);
+}
+
+int ios_translate_to_sink(void* user_data, const char* source_lang, const char* target_lang,
+                          const char* text, std::size_t text_len, const MlKitOutputSink* sink,
+                          const MlKitCancelToken* cancel) {
+    return ios_translate_impl(user_data, source_lang, target_lang, text, text_len, nullptr, 0,
+                              nullptr, sink, cancel);
 }
 
 void ios_destroy(void* user_data) {
@@ -597,6 +616,7 @@ Result<MlKitCBridgeVtable> make_ios_mlkit_c_bridge_vtable(IosMlKitBridgeConfig c
         vtable.destroy_user_data = &ios_destroy;
         vtable.ensure_downloaded_cancellable = &ios_ensure_downloaded_cancellable;
         vtable.translate_cancellable = &ios_translate_cancellable;
+        vtable.translate_to_sink = &ios_translate_to_sink;
         vtable.user_data = ctx.release();
         return vtable;
     } catch (const std::bad_alloc&) {

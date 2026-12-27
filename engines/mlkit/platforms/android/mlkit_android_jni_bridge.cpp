@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <string>
 #include <type_traits>
 
 namespace breezly::engines {
@@ -380,16 +381,21 @@ int jni_ensure_downloaded_cancellable(void* user_data, const char* source_lang,
 
 int jni_translate_impl(void* user_data, const char* source_lang, const char* target_lang,
                        const char* text, std::size_t text_len, char* out_buf, std::size_t out_cap,
-                       std::size_t* out_written, const MlKitCancelToken* cancel) {
+                       std::size_t* out_written, const MlKitOutputSink* sink,
+                       const MlKitCancelToken* cancel) {
     auto* ctx = static_cast<AndroidMlKitContext*>(user_data);
+    const bool use_sink = (sink != nullptr);
     if (!ctx || !is_ascii_lang_tag(source_lang) || !is_ascii_lang_tag(target_lang) ||
-        !out_written || (text_len > 0 && !text)) {
+        (text_len > 0 && !text) || (use_sink ? !sink->write : !out_written)) {
         return kMlKitCBridgeError;
     }
     if (cancel && cancel->is_cancelled && cancel->is_cancelled(cancel->ctx)) {
         return kMlKitCBridgeCancelled;
     }
     if (text_len == 0) {
+        if (use_sink) {
+            return sink->write(sink->ctx, "", 0) ? kMlKitCBridgeOk : kMlKitCBridgeError;
+        }
         *out_written = 0;
         if (!out_buf || out_cap == 0) {
             return kMlKitCBridgeBufferTooSmall;
@@ -460,8 +466,29 @@ int jni_translate_impl(void* user_data, const char* source_lang, const char* tar
         return kMlKitCBridgeError;
     }
     const auto out_len = static_cast<std::size_t>(out_len_signed);
-    *out_written = out_len;
+    if (use_sink) {
+        constexpr std::size_t kMaxSinkOutputBytes = 16U * 1024U * 1024U;
+        if (out_len == 0) {
+            return sink->write(sink->ctx, "", 0) ? kMlKitCBridgeOk : kMlKitCBridgeError;
+        }
+        if (out_len > kMaxSinkOutputBytes) {
+            return kMlKitCBridgeError;
+        }
+        try {
+            std::string tmp(out_len, '\0');
+            env->GetByteArrayRegion(j_output.get(), 0, out_len_signed,
+                                    reinterpret_cast<jbyte*>(tmp.data()));
+            if (clear_if_exception(env)) {
+                return kMlKitCBridgeError;
+            }
+            return sink->write(sink->ctx, tmp.data(), out_len) ? kMlKitCBridgeOk
+                                                               : kMlKitCBridgeError;
+        } catch (...) {
+            return kMlKitCBridgeError;
+        }
+    }
 
+    *out_written = out_len;
     if (!out_buf || out_cap <= out_len) {
         return kMlKitCBridgeBufferTooSmall;
     }
@@ -480,7 +507,7 @@ int jni_translate(void* user_data, const char* source_lang, const char* target_l
                   const char* text, std::size_t text_len, char* out_buf, std::size_t out_cap,
                   std::size_t* out_written) {
     return jni_translate_impl(user_data, source_lang, target_lang, text, text_len, out_buf, out_cap,
-                              out_written, nullptr);
+                              out_written, nullptr, nullptr);
 }
 
 int jni_translate_cancellable(void* user_data, const char* source_lang, const char* target_lang,
@@ -488,7 +515,14 @@ int jni_translate_cancellable(void* user_data, const char* source_lang, const ch
                               std::size_t out_cap, std::size_t* out_written,
                               const MlKitCancelToken* cancel) {
     return jni_translate_impl(user_data, source_lang, target_lang, text, text_len, out_buf, out_cap,
-                              out_written, cancel);
+                              out_written, nullptr, cancel);
+}
+
+int jni_translate_to_sink(void* user_data, const char* source_lang, const char* target_lang,
+                          const char* text, std::size_t text_len, const MlKitOutputSink* sink,
+                          const MlKitCancelToken* cancel) {
+    return jni_translate_impl(user_data, source_lang, target_lang, text, text_len, nullptr, 0,
+                              nullptr, sink, cancel);
 }
 
 void jni_destroy(void* user_data) {
@@ -609,6 +643,7 @@ Result<MlKitCBridgeVtable> make_android_mlkit_c_bridge_vtable(JavaVM* jvm, jobje
     if (translate_cancel_mid && cancel_op_mid) {
         vtable.translate_cancellable = &jni_translate_cancellable;
     }
+    vtable.translate_to_sink = &jni_translate_to_sink;
     vtable.user_data = ctx.release();
     return vtable;
 }

@@ -129,6 +129,15 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
         auto res2 = translator.translate({std::string(text), {"en", "pl"}, opts});
         check(res2.has_value());
         check(res2.value().text == res.value().text);
+
+        // Verify shared cache never causes placeholder_corrupted when a second call translates the
+        // same text with a different protection/glossary configuration.
+        breezly::TranslationOptions plain_opts;
+        plain_opts.use_cache = true;
+        auto plain_res = translator.translate({std::string(text), {"en", "pl"}, plain_opts});
+        if (!plain_res) {
+            check(plain_res.error().code != breezly::TranslationErrorCode::placeholder_corrupted);
+        }
     }
 
     // With identity glossary rules + echo engine, the full combined pipeline must round-trip 1:1.

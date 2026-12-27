@@ -26,6 +26,7 @@ std::size_t TranslationCache::KeyPtrHash::operator()(const TranslationCacheKey* 
     hash_combine(seed, hasher(k->model_id));
     hash_combine(seed, hasher(k->model_version));
     hash_combine(seed, hasher(k->prepared_text));
+    hash_combine(seed, hasher(k->token_signature));
     return seed;
 }
 
@@ -45,6 +46,7 @@ std::size_t TranslationCache::estimate_bytes(const TranslationCacheKey& key,
     add_sat(key.model_id.size());
     add_sat(key.model_version.size());
     add_sat(key.prepared_text.size());
+    add_sat(key.token_signature.size());
     add_sat(value.size());
     return total;
 }

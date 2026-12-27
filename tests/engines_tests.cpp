@@ -1376,21 +1376,19 @@ void manifest_utf8_bom_and_internal_dotdot_rejected() {
     CHECK(parsed.value().find_by_id("bergamot", "bom-ok", "1.0") != nullptr);
 
     // Internal '..' segments must be rejected even if they lexically cancel back into base_dir
-    expect_error(ModelManifest::parse(
-                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                     "model = en-pl/../../models/secret.bin\nvocab = vocab.spm\n",
-                     "/tmp/models"),
+    expect_error(ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                                      "model = en-pl/../../models/secret.bin\nvocab = vocab.spm\n",
+                                      "/tmp/models"),
                  TranslationErrorCode::invalid_argument);
-    expect_error(ModelManifest::parse(
-                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                     "model = sub/../model.bin\nvocab = vocab.spm\n",
-                     "/tmp/models"),
+    expect_error(ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                                      "model = sub/../model.bin\nvocab = vocab.spm\n",
+                                      "/tmp/models"),
                  TranslationErrorCode::invalid_argument);
 
     // Section headers containing stray brackets must be rejected
-    expect_error(ModelManifest::parse(
-                     "[model.a] [b]\nengine = bergamot\nversion = 1\npairs = en->pl\n"),
-                 TranslationErrorCode::invalid_argument);
+    expect_error(
+        ModelManifest::parse("[model.a] [b]\nengine = bergamot\nversion = 1\npairs = en->pl\n"),
+        TranslationErrorCode::invalid_argument);
 
     // Empty CSV lists and empty interior CSV items (e.g. "vocab = a.spm, , b.spm") must be
     // rejected.
@@ -1400,9 +1398,8 @@ void manifest_utf8_bom_and_internal_dotdot_rejected() {
     expect_error(ModelManifest::parse(
                      "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\nextra = , ,\n"),
                  TranslationErrorCode::invalid_argument);
-    expect_error(ModelManifest::parse(
-                     "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
-                     "vocab = a.spm, , b.spm\n"),
+    expect_error(ModelManifest::parse("[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
+                                      "vocab = a.spm, , b.spm\n"),
                  TranslationErrorCode::invalid_argument);
 
     // Regression for AUD-02: glossary restoration synthesizing "__BREEZLY_PH_0__" next to a
@@ -1437,6 +1434,142 @@ void manifest_utf8_bom_and_internal_dotdot_rejected() {
     }
 }
 
+void mlkit_sink_legacy_codes_exceptions_and_cache_isolation() {
+    // High #4: legacy ISO-639-1 codes canonicalize to ML Kit codes consistently
+    CHECK(to_mlkit_language_code("iw") == "he");
+    CHECK(to_mlkit_language_code("iw-IL") == "he");
+    CHECK(to_mlkit_language_code("in") == "id");
+    CHECK(to_mlkit_language_code("in-ID") == "id");
+    CHECK(to_mlkit_language_code("ji") == "yi");
+
+    // High #3: exceptions thrown by IMlKitPlatformBridge in resolve_model() / load_model()
+    // are caught and mapped to Result errors instead of escaping public APIs.
+    class ThrowingCanonicalBridge final : public IMlKitPlatformBridge {
+       public:
+        bool throw_canon = false;
+        std::string canonicalize_language(std::string_view code) const override {
+            if (throw_canon) {
+                throw std::runtime_error("canon boom");
+            }
+            return std::string(code);
+        }
+        bool supports_language(std::string_view code) const override {
+            return code == "en" || code == "he" || code == "pl";
+        }
+        Result<MlKitModelStatus> model_status(const LanguagePair&) const override {
+            return MlKitModelStatus::downloaded;
+        }
+        Result<std::monostate> ensure_model_downloaded(const LanguagePair&, MlKitDownloadPolicy,
+                                                       std::stop_token) override {
+            return std::monostate{};
+        }
+        Result<std::string> translate(const LanguagePair&, std::string_view text,
+                                      std::stop_token) override {
+            return std::string(text);
+        }
+    };
+    auto tb = std::make_shared<ThrowingCanonicalBridge>();
+    auto teng = MlKitEngine::create(tb).value();
+    CHECK(!teng->supports({"iw", "he"}));  // Same canonical target after iw -> he
+    CHECK(teng->supports({"en", "iw"}));
+    const auto desc = teng->resolve_model({"en", "pl"}).value();
+    tb->throw_canon = true;
+    // supports() returns false when canonicalize_language throws -> unsupported_language_pair
+    expect_error(teng->resolve_model({"en", "pl"}),
+                 TranslationErrorCode::unsupported_language_pair);
+    expect_error(teng->load_model(desc), TranslationErrorCode::unsupported_language_pair);
+
+    // High #5: translate_to_sink delivers large expansion in a SINGLE inference pass without retry.
+    struct SinkBridgeCtx {
+        std::atomic<int> translate_calls{0};
+    } sink_ctx;
+    MlKitCBridgeVtable vt{};
+    vt.supports_language = [](void*, const char* code) -> bool {
+        return std::strcmp(code, "en") == 0 || std::strcmp(code, "pl") == 0;
+    };
+    vt.model_status = [](void*, const char*, const char*) -> int { return 0; };
+    vt.translate_to_sink = [](void* ud, const char*, const char*, const char* text, size_t text_len,
+                              const MlKitOutputSink* sink, const MlKitCancelToken*) -> int {
+        auto* c = static_cast<SinkBridgeCtx*>(ud);
+        ++c->translate_calls;
+        // Emit > 4x initial buffer estimate to confirm zero second inference.
+        std::string expanded = "SINK:" + std::string(text, text_len) + std::string(2000, '!');
+        return sink->write(sink->ctx, expanded.data(), expanded.size()) ? kMlKitCBridgeOk
+                                                                        : kMlKitCBridgeError;
+    };
+    vt.user_data = &sink_ctx;
+    auto sink_bridge = make_c_mlkit_bridge(vt);
+    CHECK(sink_bridge);
+    auto sink_eng = MlKitEngine::create(std::move(sink_bridge).value()).value();
+    Translator sink_tr(sink_eng);
+    const auto sink_res = sink_tr.translate({"Hi", {"en", "pl"}});
+    CHECK(sink_res);
+    CHECK(sink_res.value().text == "SINK:Hi" + std::string(2000, '!'));
+    CHECK(sink_ctx.translate_calls.load() == 1);
+
+    // Bloker #2: shared TranslationCache must NOT poison protected/glossary requests when an
+    // earlier request with different masking options produced the same prepared_text.
+    class MangleUnprotectedBridge final : public IMlKitPlatformBridge {
+       public:
+        bool supports_language(std::string_view) const override {
+            return true;
+        }
+        Result<MlKitModelStatus> model_status(const LanguagePair&) const override {
+            return MlKitModelStatus::downloaded;
+        }
+        Result<std::monostate> ensure_model_downloaded(const LanguagePair&, MlKitDownloadPolicy,
+                                                       std::stop_token) override {
+            return std::monostate{};
+        }
+        Result<std::string> translate(const LanguagePair&, std::string_view text,
+                                      std::stop_token) override {
+            ++calls;
+            // On the first call (unmasked literal "__BREEZLY_GLOSSARY_0__"), mangle it as an
+            // NMT engine might; on the second call (real glossary request), preserve all tokens.
+            if (calls == 1) {
+                std::string out(text);
+                const auto p = out.find("__BREEZLY_GLOSSARY_0__");
+                if (p != std::string::npos) {
+                    out.replace(p, 22, "MANGLED_GLOSSARY_0");
+                }
+                return out;
+            }
+            return std::string(text);
+        }
+        int calls = 0;
+    };
+    auto mangle_bridge = std::make_shared<MangleUnprotectedBridge>();
+    auto mangle_eng = MlKitEngine::create(mangle_bridge).value();
+    auto shared_cache = std::make_shared<TranslationCache>();
+    Translator cache_tr(mangle_eng, {}, {}, shared_cache);
+
+    // Call A: placeholder_protection ON, glossary OFF -> prepared_text is
+    // "__BREEZLY_GLOSSARY_0__ __BREEZLY_PH_0__", stored with token_signature "P:0|G:"
+    TranslationOptions opts_a;
+    opts_a.placeholder_protection = PlaceholderProtectionOptions{};
+    opts_a.use_cache = true;
+    const auto res_a = cache_tr.translate({"__BREEZLY_GLOSSARY_0__ {x}", {"en", "pl"}, opts_a});
+    CHECK(res_a && res_a.value().text == "MANGLED_GLOSSARY_0 {x}");
+
+    // Call B: placeholder_protection ON, glossary ON ("Hello"->"Cześć") -> identical
+    // prepared_text "__BREEZLY_GLOSSARY_0__ __BREEZLY_PH_0__", but token_signature "P:0|G:0"
+    // must NOT hit Call A's mangled cache entry!
+    auto gl = std::make_shared<Glossary>(LanguagePair{"en", "pl"});
+    CHECK(gl->add_rule("Hello", "Cześć", true, false));
+    TranslationOptions opts_b;
+    opts_b.placeholder_protection = PlaceholderProtectionOptions{};
+    opts_b.glossary = gl;
+    opts_b.use_cache = true;
+    const auto res_b = cache_tr.translate({"Hello {x}", {"en", "pl"}, opts_b});
+    CHECK(res_b && res_b.value().text == "Cześć {x}" && !res_b.value().from_cache);
+    CHECK(mangle_bridge->calls == 2);
+
+    // Call C: repeat Call B -> now hits cache cleanly with token_signature "P:0|G:0"
+    const auto res_c = cache_tr.translate({"Hello {x}", {"en", "pl"}, opts_b});
+    CHECK(res_c && res_c.value().text == "Cześć {x}" && res_c.value().from_cache);
+    CHECK(mangle_bridge->calls == 2);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1461,6 +1594,8 @@ int main(int argc, char** argv) {
         {"mlkit_concurrent_load_rehash_stress", mlkit_concurrent_load_rehash_stress},
         {"manifest_utf8_bom_and_internal_dotdot_rejected",
          manifest_utf8_bom_and_internal_dotdot_rejected},
+        {"mlkit_sink_legacy_codes_exceptions_and_cache_isolation",
+         mlkit_sink_legacy_codes_exceptions_and_cache_isolation},
     };
     if (argc != 2) {
         return 2;

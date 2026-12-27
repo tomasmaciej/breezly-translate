@@ -153,18 +153,85 @@ class CCallbackMlKitBridge final : public IMlKitPlatformBridge {
         if (stop.stop_requested()) {
             return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled", {}};
         }
-        constexpr std::size_t kMaxCallbackOutputBytes = 16 * 1024 * 1024;
-        std::size_t capacity = 256;
-        if (text.size() <= (kMaxCallbackOutputBytes - 64) / 4) {
-            capacity = std::max<std::size_t>(256, text.size() * 4 + 64);
-        } else {
-            capacity = kMaxCallbackOutputBytes + 1;
-        }
-        std::string buffer(capacity, '\0');
+        constexpr std::size_t kMaxCallbackOutputBytes = 16U * 1024U * 1024U;
 
         StopTokenCancelCtx cancel_ctx{stop};
         MlKitCancelToken cancel_token = make_cancel_token(cancel_ctx);
         const MlKitCancelToken* cancel_ptr = stop.stop_possible() ? &cancel_token : nullptr;
+
+        if (state_->vtable.translate_to_sink) {
+            struct SinkState {
+                std::string output;
+                bool written = false;
+                bool limit_exceeded = false;
+                bool oom = false;
+            } sink_state;
+            MlKitOutputSink sink{};
+            sink.ctx = &sink_state;
+            sink.write = [](void* ctx, const char* data, std::size_t len) -> bool {
+                auto* s = static_cast<SinkState*>(ctx);
+                if (!s || (len > 0 && !data)) {
+                    return false;
+                }
+                if (len > kMaxCallbackOutputBytes) {
+                    s->limit_exceeded = true;
+                    return false;
+                }
+                try {
+                    if (len > 0) {
+                        s->output.assign(data, len);
+                    } else {
+                        s->output.clear();
+                    }
+                    s->written = true;
+                    return true;
+                } catch (const std::bad_alloc&) {
+                    s->oom = true;
+                    return false;
+                } catch (...) {
+                    return false;
+                }
+            };
+            const int rc = state_->vtable.translate_to_sink(
+                state_->vtable.user_data, mlkit_pair.source.c_str(), mlkit_pair.target.c_str(),
+                text.data(), text.size(), &sink, cancel_ptr);
+            if (rc == kMlKitCBridgeCancelled || stop.stop_requested()) {
+                return TranslationError{
+                    TranslationErrorCode::cancelled, "Translation cancelled", {}};
+            }
+            if (sink_state.oom) {
+                return TranslationError{TranslationErrorCode::insufficient_memory,
+                                        "Failed to allocate ML Kit translation output",
+                                        {}};
+            }
+            if (sink_state.limit_exceeded) {
+                return TranslationError{TranslationErrorCode::translation_failed,
+                                        "ML Kit platform bridge requested output exceeding safety "
+                                        "limit",
+                                        {}};
+            }
+            if (rc != kMlKitCBridgeOk) {
+                return TranslationError{TranslationErrorCode::translation_failed,
+                                        "ML Kit platform bridge translation failed",
+                                        {}};
+            }
+            if (!sink_state.written) {
+                return TranslationError{TranslationErrorCode::internal_error,
+                                        "ML Kit platform bridge did not write translation output",
+                                        {}};
+            }
+            return std::move(sink_state.output);
+        }
+
+        std::size_t capacity = 256;
+        if (text.size() <= (kMaxCallbackOutputBytes - 64) / 4) {
+            capacity = std::max<std::size_t>(256, text.size() * 4 + 64);
+        } else if (text.size() <= (kMaxCallbackOutputBytes - 64) / 2) {
+            capacity = text.size() * 2 + 64;
+        } else {
+            capacity = kMaxCallbackOutputBytes + 1;
+        }
+        std::string buffer(capacity, '\0');
 
         auto invoke_translate = [&](char* out_buf, std::size_t out_cap,
                                     std::size_t* out_written) -> int {
@@ -274,13 +341,35 @@ LanguagePair to_mlkit_pair(const IMlKitPlatformBridge& bridge, const LanguagePai
     };
 }
 
+std::string canonicalize_legacy_primary(std::string_view primary) {
+    if (primary.size() == 2) {
+        const auto lo = [](char c) noexcept -> char {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        };
+        const char c0 = lo(primary[0]);
+        const char c1 = lo(primary[1]);
+        if (c0 == 'i' && c1 == 'w') {
+            return "he";
+        }
+        if (c0 == 'i' && c1 == 'n') {
+            return "id";
+        }
+        if (c0 == 'j' && c1 == 'i') {
+            return "yi";
+        }
+    }
+    return std::string(primary);
+}
+
 }  // namespace
 
 std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
     const std::size_t first_dash = canonical_bcp47_tag.find('-');
     if (first_dash == std::string_view::npos) {
-        return std::string(canonical_bcp47_tag);
+        return canonicalize_legacy_primary(canonical_bcp47_tag);
     }
+    const std::string primary =
+        canonicalize_legacy_primary(canonical_bcp47_tag.substr(0, first_dash));
     const std::size_t second_dash = canonical_bcp47_tag.find('-', first_dash + 1);
     const std::string_view second_subtag =
         second_dash == std::string_view::npos
@@ -292,7 +381,8 @@ std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
     if (second_subtag.size() == 4 && is_ascii_alpha(second_subtag[0]) &&
         is_ascii_alpha(second_subtag[1]) && is_ascii_alpha(second_subtag[2]) &&
         is_ascii_alpha(second_subtag[3])) {
-        std::string with_script(canonical_bcp47_tag.substr(0, first_dash + 1 + 4));
+        std::string with_script = primary + "-";
+        with_script.append(second_subtag);
         if (with_script.size() == 7 && (with_script[0] == 'z' || with_script[0] == 'Z') &&
             (with_script[1] == 'h' || with_script[1] == 'H') && with_script[2] == '-' &&
             (with_script[3] == 'h' || with_script[3] == 'H') &&
@@ -303,12 +393,12 @@ std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
         }
         return with_script;
     }
-    return std::string(canonical_bcp47_tag.substr(0, first_dash));
+    return primary;
 }
 
 Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(MlKitCBridgeVtable vtable) {
     if (!vtable.supports_language || !vtable.model_status ||
-        (!vtable.translate && !vtable.translate_cancellable)) {
+        (!vtable.translate && !vtable.translate_cancellable && !vtable.translate_to_sink)) {
         return TranslationError{TranslationErrorCode::invalid_argument,
                                 "ML Kit C bridge requires supports_language, model_status, and "
                                 "translate callbacks",
@@ -386,59 +476,67 @@ bool MlKitEngine::supports(const LanguagePair& languages) const {
 }
 
 Result<ModelDescriptor> MlKitEngine::resolve_model(const LanguagePair& languages) const {
-    if (!supports(languages)) {
-        return TranslationError{TranslationErrorCode::unsupported_language_pair,
-                                "ML Kit does not support language pair", engine_id_};
+    try {
+        if (!supports(languages)) {
+            return TranslationError{TranslationErrorCode::unsupported_language_pair,
+                                    "ML Kit does not support language pair", engine_id_};
+        }
+        const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, languages);
+        ModelDescriptor desc;
+        desc.model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
+        desc.engine_id = engine_id_;
+        desc.version = model_version_;
+        desc.supported_pairs = {languages};
+        desc.max_concurrency = max_concurrency_;
+        desc.max_input_bytes = max_input_bytes_ ? max_input_bytes_ : bridge_->max_input_bytes();
+        return desc;
+    } catch (const std::bad_alloc&) {
+        return TranslationError{TranslationErrorCode::insufficient_memory,
+                                "ML Kit model descriptor allocation failed", engine_id_};
+    } catch (...) {
+        return TranslationError{TranslationErrorCode::internal_error,
+                                "Unexpected exception while resolving ML Kit model", engine_id_};
     }
-    const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, languages);
-    ModelDescriptor desc;
-    desc.model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
-    desc.engine_id = engine_id_;
-    desc.version = model_version_;
-    desc.supported_pairs = {languages};
-    desc.max_concurrency = max_concurrency_;
-    desc.max_input_bytes = max_input_bytes_ ? max_input_bytes_ : bridge_->max_input_bytes();
-    return desc;
 }
 
 Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDescriptor& model,
                                                                    std::stop_token stop) {
-    if (stop.stop_requested()) {
-        return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
-                                engine_id_};
-    }
-    if (model.engine_id != engine_id_ || model.version != model_version_ ||
-        model.supported_pairs.empty()) {
-        return TranslationError{TranslationErrorCode::invalid_argument,
-                                "Invalid ML Kit model descriptor", engine_id_};
-    }
-    const LanguagePair& requested_pair = model.supported_pairs.front();
-    if (!supports(requested_pair)) {
-        return TranslationError{TranslationErrorCode::unsupported_language_pair,
-                                "ML Kit does not support language pair", engine_id_};
-    }
-    const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, requested_pair);
-    const std::string expected_model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
-    if (model.model_id != expected_model_id) {
-        return TranslationError{TranslationErrorCode::invalid_argument,
-                                "ML Kit model_id does not match language pair", engine_id_};
-    }
-
-    struct LoadGuard {
-        std::mutex& m;
-        std::condition_variable_any& cv;
-        std::unordered_set<std::string>& active;
-        const std::string& model_id;
-        ~LoadGuard() {
-            {
-                std::lock_guard lk(m);
-                active.erase(model_id);
-            }
-            cv.notify_all();
-        }
-    };
-
     try {
+        if (stop.stop_requested()) {
+            return TranslationError{TranslationErrorCode::cancelled, "Model load cancelled",
+                                    engine_id_};
+        }
+        if (model.engine_id != engine_id_ || model.version != model_version_ ||
+            model.supported_pairs.empty()) {
+            return TranslationError{TranslationErrorCode::invalid_argument,
+                                    "Invalid ML Kit model descriptor", engine_id_};
+        }
+        const LanguagePair& requested_pair = model.supported_pairs.front();
+        if (!supports(requested_pair)) {
+            return TranslationError{TranslationErrorCode::unsupported_language_pair,
+                                    "ML Kit does not support language pair", engine_id_};
+        }
+        const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, requested_pair);
+        const std::string expected_model_id =
+            "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
+        if (model.model_id != expected_model_id) {
+            return TranslationError{TranslationErrorCode::invalid_argument,
+                                    "ML Kit model_id does not match language pair", engine_id_};
+        }
+
+        struct LoadGuard {
+            std::mutex& m;
+            std::condition_variable_any& cv;
+            std::unordered_set<std::string>& active;
+            const std::string& model_id;
+            ~LoadGuard() {
+                {
+                    std::lock_guard lk(m);
+                    active.erase(model_id);
+                }
+                cv.notify_all();
+            }
+        };
         {
             std::unique_lock lock(load_mutex_);
             if (!load_cv_.wait(lock, stop,

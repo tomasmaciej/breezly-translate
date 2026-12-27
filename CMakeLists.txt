@@ -415,7 +415,8 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
                 mlkit_per_model_concurrent_loading
                 mlkit_c_bridge_stop_token_propagation
                 mlkit_concurrent_load_rehash_stress
-                manifest_utf8_bom_and_internal_dotdot_rejected)
+                manifest_utf8_bom_and_internal_dotdot_rejected
+                mlkit_sink_legacy_codes_exceptions_and_cache_isolation)
             add_test(NAME breezly_engines_${test_name} COMMAND breezly_engines_tests ${test_name})
             set_tests_properties(breezly_engines_${test_name} PROPERTIES TIMEOUT 20)
         endforeach()
