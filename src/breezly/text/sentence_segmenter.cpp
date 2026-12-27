@@ -73,6 +73,12 @@ bool is_unicode_lowercase_letter(std::uint32_t cp) noexcept {
         }
         return cp == 0x017F;
     }
+    if (cp == 0x01A1 || cp == 0x01B0 || cp == 0x0219 || cp == 0x021B) {
+        return true;
+    }
+    if ((cp >= 0x1E01 && cp <= 0x1EFF && (cp % 2 == 1)) || (cp >= 0x1E96 && cp <= 0x1E9D)) {
+        return true;
+    }
     if (cp >= 0x03AC && cp <= 0x03CE) {
         return true;
     }
@@ -89,10 +95,16 @@ std::size_t consume_closing_punctuation(std::string_view text, std::size_t pos) 
             ++pos;
             continue;
         }
+        if (pos + 2 <= text.size() && text.substr(pos, 2) == "\xC2\xBB") {
+            // Right-pointing double angle quotation mark » (U+00BB)
+            pos += 2;
+            continue;
+        }
         if (pos + 3 <= text.size()) {
             const std::string_view seq = text.substr(pos, 3);
-            if (seq == "\xE2\x80\x9D" || seq == "\xE2\x80\x99" || seq == "\xE3\x80\x8D" ||
-                seq == "\xE3\x80\x8F" || seq == "\xEF\xBC\x89" || seq == "\xE3\x80\x91") {
+            if (seq == "\xE2\x80\x9D" || seq == "\xE2\x80\x99" || seq == "\xE3\x80\x8B" ||
+                seq == "\xE3\x80\x8D" || seq == "\xE3\x80\x8F" || seq == "\xEF\xBC\x89" ||
+                seq == "\xE3\x80\x91") {
                 pos += 3;
                 continue;
             }

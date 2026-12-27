@@ -399,6 +399,21 @@ void detect_cyrillic_word_order_invariance_and_nfd() {
         "do\u0302\u0300ng bo\u0302\u0323.");
     CHECK(vi_nfd_noncanon && !vi_nfd_noncanon.value().is_reliable &&
           vi_nfd_noncanon.value().confidence < 0.5f);
+
+    // Medium #9: unsupported scripts (Georgian, Armenian, Bengali) mixed with an English word
+    // must NOT falsely classify as English with 1.0 confidence; pure Georgian returns "und".
+    const auto ka_pure = detector.detect("გამარჯობა, როგორ ხარ?");
+    CHECK(ka_pure && ka_pure.value().language == "und" && !ka_pure.value().is_reliable);
+
+    const auto ka_en = detector.detect("გამარჯობა, როგორ ხარ? Hello");
+    CHECK(ka_en && !ka_en.value().is_reliable && ka_en.value().confidence < 0.5f);
+
+    const auto bn_en = detector.detect("আপনি কেমন আছেন? Hello");
+    CHECK(bn_en && !bn_en.value().is_reliable && bn_en.value().confidence < 0.5f);
+
+    // Halfwidth Katakana should still detect Japanese reliably.
+    const auto hw_ja = detector.detect("ｺﾝﾆﾁﾊ ｾｶｲ");
+    CHECK(hw_ja && hw_ja.value().language == "ja" && hw_ja.value().is_reliable);
 }
 
 }  // namespace

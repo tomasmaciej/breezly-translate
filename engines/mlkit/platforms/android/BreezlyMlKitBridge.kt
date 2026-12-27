@@ -68,8 +68,10 @@ class BreezlyMlKitBridge(
     private val activeDownloads: MutableMap<String, Int> = HashMap()
     private val inFlightPerLang: MutableMap<String, Int> = HashMap()
     private val deletingLanguages: MutableSet<String> = HashSet()
-    // Active cancellable operations keyed by JNI opId under opsLock (never nested with stateLock).
+    // Active operations under opsLock (never nested with stateLock). `untrackedOps` tracks
+    // legacy opId == 0L calls so `close()` wakes every waiting thread regardless of entry point.
     private val activeOps: MutableMap<Long, PendingOperation> = HashMap()
+    private val untrackedOps: MutableSet<PendingOperation> = HashSet()
     private val earlyCancelledOps: LinkedHashSet<Long> = LinkedHashSet()
     private val finishedOps: LinkedHashSet<Long> = LinkedHashSet()
     private val cacheCapacity = maxCachedTranslators.coerceAtLeast(1)
@@ -247,11 +249,15 @@ class BreezlyMlKitBridge(
 
     private fun registerOperation(opId: Long): PendingOperation? {
         val op = PendingOperation()
-        if (opId == 0L) {
-            return op
-        }
         synchronized(opsLock) {
-            if (closed || earlyCancelledOps.remove(opId)) {
+            if (closed) {
+                return null
+            }
+            if (opId == 0L) {
+                untrackedOps.add(op)
+                return op
+            }
+            if (earlyCancelledOps.remove(opId)) {
                 recordFinishedLocked(opId)
                 return null
             }
@@ -260,11 +266,14 @@ class BreezlyMlKitBridge(
         return op
     }
 
-    private fun unregisterOperation(opId: Long) {
-        if (opId == 0L) return
+    private fun unregisterOperation(opId: Long, op: PendingOperation) {
         synchronized(opsLock) {
-            activeOps.remove(opId)
-            recordFinishedLocked(opId)
+            if (opId == 0L) {
+                untrackedOps.remove(op)
+            } else {
+                activeOps.remove(opId)
+                recordFinishedLocked(opId)
+            }
         }
     }
 
@@ -403,7 +412,7 @@ class BreezlyMlKitBridge(
             if (!listenerAttached) {
                 releaseOnce()
             }
-            unregisterOperation(opId)
+            unregisterOperation(opId, op)
         }
     }
 
@@ -484,7 +493,7 @@ class BreezlyMlKitBridge(
             if (!listenerAttached) {
                 releaseOnce()
             }
-            unregisterOperation(opId)
+            unregisterOperation(opId, op)
         }
     }
 
@@ -575,7 +584,12 @@ class BreezlyMlKitBridge(
                 op.cancelled = true
                 op.latch.countDown()
             }
+            for (op in untrackedOps) {
+                op.cancelled = true
+                op.latch.countDown()
+            }
             activeOps.clear()
+            untrackedOps.clear()
             earlyCancelledOps.clear()
             finishedOps.clear()
         }

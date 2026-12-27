@@ -73,6 +73,15 @@ struct MlKitCancelToken {
     void* ctx = nullptr;
 };
 
+// Sink callback allowing platform bridges (Android JNI / iOS Obj-C++) to deliver a complete UTF-8
+// translation directly into caller-owned storage in a single inference pass.
+struct MlKitOutputSink {
+    // Delivers `len` UTF-8 bytes from `data`. Returns true on success, or false if the output
+    // exceeds safety limits or allocation fails.
+    bool (*write)(void* ctx, const char* data, size_t len) = nullptr;
+    void* ctx = nullptr;
+};
+
 // C-ABI-friendly callback table for binding Android JNI or Apple Swift/Obj-C++ ML Kit SDKs
 // into MlKitEngine without exposing C++ STL types across language boundaries.
 struct MlKitCBridgeVtable {
@@ -101,14 +110,22 @@ struct MlKitCBridgeVtable {
                                  const char* text, size_t text_len, char* out_buffer,
                                  size_t out_capacity, size_t* out_written,
                                  const MlKitCancelToken* cancel) = nullptr;
+
+    // Optional single-pass translation hook delivering complete UTF-8 output directly into `sink`
+    // (preferred over `translate_cancellable` and `translate` when non-null). Avoids running a
+    // second ML Kit inference when output exceeds a fixed initial buffer estimate.
+    int (*translate_to_sink)(void* user_data, const char* src_lang, const char* dst_lang,
+                             const char* text, size_t text_len, const MlKitOutputSink* sink,
+                             const MlKitCancelToken* cancel) = nullptr;
 };
 
 [[nodiscard]] Result<std::shared_ptr<IMlKitPlatformBridge>> make_c_mlkit_bridge(
     MlKitCBridgeVtable vtable);
 
 // Maps a canonical BCP 47 tag to its ML Kit code: strips region ("en-US" -> "en"), normalizes
-// Simplified Chinese ("zh-Hans", "zh-Hans-CN") to "zh", and preserves other 4-letter ISO 15924
-// script subtags ("zh-Hant-TW" -> "zh-Hant").
+// legacy ISO 639-1 aliases ("iw" -> "he", "in" -> "id", "ji" -> "yi") and Simplified Chinese
+// ("zh-Hans", "zh-Hans-CN") to "zh", and preserves other 4-letter ISO 15924 script subtags
+// ("zh-Hant-TW" -> "zh-Hant").
 [[nodiscard]] std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag);
 
 }  // namespace breezly::engines

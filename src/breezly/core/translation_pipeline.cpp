@@ -151,6 +151,61 @@ Result<std::string> restore_combined_tokens(
     return result;
 }
 
+// Builds a canonical signature of active placeholder and glossary token IDs so cache entries from
+// incompatible masking configurations (e.g. literal "__BREEZLY_GLOSSARY_0__" vs masked glossary
+// token, or different active token subsets) never collide.
+std::string build_token_signature(
+    const std::vector<ProtectedSpan>& protected_spans,
+    const std::unordered_map<std::string, std::string>& glossary_replacements) {
+    if (protected_spans.empty() && glossary_replacements.empty()) {
+        return {};
+    }
+    std::vector<std::string_view> ph_ids;
+    ph_ids.reserve(protected_spans.size());
+    for (const auto& span : protected_spans) {
+        std::string_view sv = span.token;
+        if (sv.starts_with(kPhTokenPrefix) && sv.ends_with(kTokenSuffix) &&
+            sv.size() > kPhTokenPrefix.size() + kTokenSuffix.size()) {
+            sv = sv.substr(kPhTokenPrefix.size(),
+                           sv.size() - kPhTokenPrefix.size() - kTokenSuffix.size());
+        }
+        ph_ids.push_back(sv);
+    }
+    std::sort(ph_ids.begin(), ph_ids.end());
+
+    std::vector<std::string_view> gl_ids;
+    gl_ids.reserve(glossary_replacements.size());
+    for (const auto& [tok, target] : glossary_replacements) {
+        (void)target;
+        std::string_view sv = tok;
+        if (sv.starts_with(kGlossaryTokenPrefix) && sv.ends_with(kTokenSuffix) &&
+            sv.size() > kGlossaryTokenPrefix.size() + kTokenSuffix.size()) {
+            sv = sv.substr(kGlossaryTokenPrefix.size(),
+                           sv.size() - kGlossaryTokenPrefix.size() - kTokenSuffix.size());
+        }
+        gl_ids.push_back(sv);
+    }
+    std::sort(gl_ids.begin(), gl_ids.end());
+
+    std::string sig;
+    sig.reserve(8 + ph_ids.size() * 4 + gl_ids.size() * 4);
+    sig.append("P:");
+    for (std::size_t idx = 0; idx < ph_ids.size(); ++idx) {
+        if (idx > 0) {
+            sig.push_back(',');
+        }
+        sig.append(ph_ids[idx]);
+    }
+    sig.append("|G:");
+    for (std::size_t idx = 0; idx < gl_ids.size(); ++idx) {
+        if (idx > 0) {
+            sig.push_back(',');
+        }
+        sig.append(gl_ids[idx]);
+    }
+    return sig;
+}
+
 }  // namespace
 
 Result<std::monostate> validate_translation_options(const LanguagePair& normalized_pair,
@@ -372,7 +427,12 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
         TranslationCacheKey cache_key;
         if (cache_enabled) {
             cache_key = TranslationCacheKey{
-                pair, engine_id, model.model_id, model.version, std::string(prepared_view),
+                pair,
+                engine_id,
+                model.model_id,
+                model.version,
+                std::string(prepared_view),
+                build_token_signature(protected_spans, glossary_replacements),
             };
             if (auto cached = cache->get(cache_key)) {
                 output = std::move(*cached);

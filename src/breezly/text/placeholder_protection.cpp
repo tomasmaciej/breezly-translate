@@ -113,7 +113,25 @@ bool is_unicode_word_codepoint(std::uint32_t cp) noexcept {
     if (cp >= 0x0400 && cp <= 0x04FF) {
         return cp != 0x0482 && cp != 0x0488 && cp != 0x0489;
     }
+    // Hebrew letters and marks (excluding maqaf, paseq, sof pasuq, nun hafukha, geresh/gershayim).
+    if (cp >= 0x0591 && cp <= 0x05F2) {
+        return cp != 0x05BE && cp != 0x05C0 && cp != 0x05C3 && cp != 0x05C6;
+    }
+    // Arabic letters, diacritics, and digits (excluding Arabic punctuation ، ؛ ؟ ٪..٭ ۔).
+    if ((cp >= 0x0620 && cp <= 0x0669) || (cp >= 0x066E && cp <= 0x06D3) || cp == 0x06D5 ||
+        (cp >= 0x06D6 && cp <= 0x06DC) || (cp >= 0x06DF && cp <= 0x06E8) ||
+        (cp >= 0x06EA && cp <= 0x06FC) || cp == 0x06FF || (cp >= 0x0750 && cp <= 0x077F)) {
+        return true;
+    }
+    // Devanagari letters, combining marks, and digits (excluding danda/abbreviation punctuation).
+    if (cp >= 0x0900 && cp <= 0x097F && cp != 0x0964 && cp != 0x0965 && cp != 0x0970) {
+        return true;
+    }
     if (cp >= 0x1E00 && cp <= 0x1EFF) {
+        return true;
+    }
+    if ((cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0x3130 && cp <= 0x318F) ||
+        (cp >= 0xAC00 && cp <= 0xD7AF)) {
         return true;
     }
     return false;

@@ -407,6 +407,24 @@ void cjk_multiple_terminators() {
         CHECK(fin && fin.value().size() == 1);
         CHECK(fin.value()[0].text == "次");
     }
+    // Medium #12: guillemet » (U+00BB) and CJK double angle bracket 》 (U+300B) stay attached
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r = s.push("«Привет!» Как дела? ");
+        CHECK(r && r.value().size() == 2);
+        CHECK(r.value()[0].text == "«Привет!»");
+        CHECK(r.value()[1].text == "Как дела?");
+        CHECK(s.finish());
+    }
+    {
+        auto s = translator.create_stream({"en", "pl"}).value();
+        auto r = s.push("《你好！》下一句");
+        CHECK(r && r.value().size() == 1);
+        CHECK(r.value()[0].text == "《你好！》");
+        auto fin = s.finish();
+        CHECK(fin && fin.value().size() == 1);
+        CHECK(fin.value()[0].text == "下一句");
+    }
 }
 
 }  // namespace

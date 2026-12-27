@@ -1,4 +1,7 @@
+#include <algorithm>
+#include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <exception>
 #include <memory>
@@ -48,6 +51,57 @@ void ensure_marian_throws_on_abort() {
     });
 }
 
+// Bounds the number of concurrently queued/executing AsyncService requests (including orphaned
+// requests whose caller exited early via std::stop_token, since Bergamot SDK has no native
+// per-request cancellation API).
+struct InFlightLimiter {
+    std::mutex mutex;
+    std::condition_variable_any cv;
+    std::size_t in_flight = 0;
+    std::size_t max_in_flight = 1;
+
+    explicit InFlightLimiter(std::size_t limit) noexcept
+        : max_in_flight(std::max<std::size_t>(1, limit)) {}
+
+    [[nodiscard]] bool acquire(std::stop_token stop) {
+        std::unique_lock lock(mutex);
+        if (!cv.wait(lock, stop, [&] { return in_flight < max_in_flight; }) ||
+            stop.stop_requested()) {
+            return false;
+        }
+        ++in_flight;
+        return true;
+    }
+
+    void release() noexcept {
+        {
+            std::lock_guard lock(mutex);
+            if (in_flight > 0) {
+                --in_flight;
+            }
+        }
+        cv.notify_all();
+    }
+};
+
+struct InFlightSlot {
+    std::shared_ptr<InFlightLimiter> limiter;
+    std::atomic<bool> released{false};
+
+    explicit InFlightSlot(std::shared_ptr<InFlightLimiter> lim) noexcept
+        : limiter(std::move(lim)) {}
+
+    void release_once() noexcept {
+        if (!released.exchange(true, std::memory_order_acq_rel) && limiter) {
+            limiter->release();
+        }
+    }
+
+    ~InFlightSlot() {
+        release_once();
+    }
+};
+
 class NativeBergamotSession final : public IBergamotModelSession {
    public:
     NativeBergamotSession(std::string engine_id, BergamotRuntimeConfig runtime_config,
@@ -55,11 +109,12 @@ class NativeBergamotSession final : public IBergamotModelSession {
                           std::unique_ptr<marian::bergamot::AsyncService> service)
         : engine_id_(std::move(engine_id)),
           runtime_config_(std::move(runtime_config)),
+          limiter_(std::make_shared<InFlightLimiter>(runtime_config_.cpu_threads)),
           model_(std::move(model)),
           service_(std::move(service)) {}
 
     // Member destruction order destroys `service_` first (joining all worker threads and running
-    // any in-flight callbacks) before releasing `model_`.
+    // any in-flight callbacks) before releasing `model_` and `limiter_`.
     ~NativeBergamotSession() override = default;
 
     Result<std::string> translate(const LanguagePair&, std::string_view text,
@@ -72,6 +127,11 @@ class NativeBergamotSession final : public IBergamotModelSession {
             return std::string{};
         }
 
+        if (!limiter_->acquire(stop)) {
+            return TranslationError{TranslationErrorCode::cancelled, "Translation cancelled",
+                                    engine_id_};
+        }
+
         // Heap-allocated shared state guarantees that if the caller exits early due to
         // std::stop_token cancellation, the worker thread callback never touches freed memory.
         struct PendingTranslation {
@@ -82,14 +142,28 @@ class NativeBergamotSession final : public IBergamotModelSession {
             std::string error_message;
         };
 
-        auto pending = std::make_shared<PendingTranslation>();
+        std::shared_ptr<InFlightSlot> slot;
+        std::shared_ptr<PendingTranslation> pending;
+        try {
+            slot = std::make_shared<InFlightSlot>(limiter_);
+            pending = std::make_shared<PendingTranslation>();
+        } catch (const std::bad_alloc&) {
+            if (!slot) {
+                limiter_->release();
+            }
+            return TranslationError{TranslationErrorCode::insufficient_memory,
+                                    "Bergamot translation allocation failed", engine_id_};
+        }
+
         marian::bergamot::ResponseOptions response_options{};
         response_options.HTML = runtime_config_.html_mode;
 
         try {
+            // Move `slot` into the callback so it remains pinned until Bergamot completes even if
+            // the caller cancels early, and releases automatically if `translate()` throws.
             service_->translate(
                 model_, std::string(text),
-                [pending](marian::bergamot::Response&& response) {
+                [pending, slot = std::move(slot)](marian::bergamot::Response&& response) {
                     std::string out;
                     std::string err;
                     try {
@@ -106,6 +180,7 @@ class NativeBergamotSession final : public IBergamotModelSession {
                         pending->done = true;
                     }
                     pending->cv.notify_all();
+                    slot->release_once();
                 },
                 response_options);
         } catch (const std::bad_alloc&) {
@@ -136,6 +211,7 @@ class NativeBergamotSession final : public IBergamotModelSession {
    private:
     std::string engine_id_;
     BergamotRuntimeConfig runtime_config_;
+    std::shared_ptr<InFlightLimiter> limiter_;
     // Declaration order is load-bearing: `service_` must be destroyed before `model_`.
     std::shared_ptr<marian::bergamot::TranslationModel> model_;
     std::unique_ptr<marian::bergamot::AsyncService> service_;
