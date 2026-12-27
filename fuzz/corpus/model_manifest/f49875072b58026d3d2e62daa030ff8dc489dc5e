@@ -1,7 +1,0 @@
-[model.en-pl]
-engin# = bezgamot
-version = 1.2.0
-pairs = en->pab = en-pl = bezgamot
-version = 1.2.0
-pairs = en->pabax_concurren=  c2y
-max_input_bytes = 4096

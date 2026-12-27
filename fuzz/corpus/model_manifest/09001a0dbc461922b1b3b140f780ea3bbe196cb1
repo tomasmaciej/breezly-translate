@@ -1,5 +1,0 @@
-[model.enp-l]
-engine = bergamo
-max_input_bytes = g0lex.bin
-max_concurrency = 2
-max_input_bytes = 4092

@@ -1,6 +1,0 @@
-[model.bad]
-engine = bergamot
-version =..
-pairs = en-t
-verodel = ../secret.ein
-vocab = vocab.spm

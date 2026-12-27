@@ -1,0 +1,6 @@
+﻿[model.bom]
+engine = bergamot
+version = 1
+pairs = en->pl
+model = sub/../m.bin
+vocab = a.spm, , b.spm

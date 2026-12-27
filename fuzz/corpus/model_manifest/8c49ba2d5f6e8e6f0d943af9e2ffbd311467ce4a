@@ -1,6 +1,0 @@
-[model.2.0
-pairs = en->pl
-model = en-pl/model.ban
-vocab = en-pl/vocab.spm
-short = 2
-max_inpuô_bytes = 4096

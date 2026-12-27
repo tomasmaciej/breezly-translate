@@ -1,5 +1,0 @@
-[model.en-pl]
-engine = bergamot
-version = 1.2.0
-pairs = ee-lpmn/odel.bin
-= 4096

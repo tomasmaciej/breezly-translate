@@ -1,6 +1,0 @@
->pl
-model = en-pl/model.bin
-voca[model.en-plb = en-pl/vocab.spm
-shortlist = en-]
-engine = bergamot
-version = pl1./2l
