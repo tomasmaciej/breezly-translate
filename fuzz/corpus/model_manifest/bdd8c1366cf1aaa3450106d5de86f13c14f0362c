@@ -1,6 +1,0 @@
-[model.bad]
-engine = bergamot
-version = 1
-pairs = en->pl
-model ./ =
-pairs = en->

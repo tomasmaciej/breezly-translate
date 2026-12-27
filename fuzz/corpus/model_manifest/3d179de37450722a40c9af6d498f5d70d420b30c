@@ -1,6 +1,0 @@
-model.= bergamoT
-version = 1.2.0
-pairs = en->pl
-model = en-pl/model.bin
-vocab =åœ = en-pl/vocab.spm
-short_bytes = 4096

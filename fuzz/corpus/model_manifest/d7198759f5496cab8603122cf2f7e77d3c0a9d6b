@@ -1,5 +1,0 @@
-[model.en-pl]
-engine0
-pairs = en->pl
-model = en-pl/model.bin
-= 4096

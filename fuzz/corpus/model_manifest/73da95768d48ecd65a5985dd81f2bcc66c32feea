@@ -1,6 +1,0 @@
-[model.en-pl]
-engine = bergamot
-version = 9.2.0
-pairs = en->pl
-model = en-pl/model.bin
-vocab = en-pl96
