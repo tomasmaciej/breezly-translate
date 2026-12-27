@@ -385,6 +385,20 @@ void detect_cyrillic_word_order_invariance_and_nfd() {
     const auto cs_nfd =
         detector.detect("Dobry\u0301 den, jak se ma\u0301te? De\u030Ckuji za pr\u030Ceklad.");
     CHECK(cs_nfd && !cs_nfd.value().is_reliable && cs_nfd.value().confidence < 0.5f);
+
+    // Regression for AUD-04: multi-combining NFD sequences (Vietnamese e+0302+0301 = ế,
+    // o+0302+0300 = ồ, a+0302+0301 = ấ) must not drop the second mark and falsely score as fr/pt.
+    // Both canonical NFD (U+0323 before U+0302/U+0306) and non-canonical order must work.
+    const auto vi_nfd_canon = detector.detect(
+        "Tie\u0302\u0301ng Vie\u0323\u0302t ra\u0302\u0301t de\u0302\u0303 "
+        "do\u0302\u0300ng bo\u0323\u0302.");
+    CHECK(vi_nfd_canon && !vi_nfd_canon.value().is_reliable &&
+          vi_nfd_canon.value().confidence < 0.5f);
+    const auto vi_nfd_noncanon = detector.detect(
+        "Tie\u0302\u0301ng Vie\u0302\u0323t ra\u0302\u0301t de\u0302\u0303 "
+        "do\u0302\u0300ng bo\u0302\u0323.");
+    CHECK(vi_nfd_noncanon && !vi_nfd_noncanon.value().is_reliable &&
+          vi_nfd_noncanon.value().confidence < 0.5f);
 }
 
 }  // namespace

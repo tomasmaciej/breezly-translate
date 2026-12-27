@@ -224,6 +224,9 @@ std::uint32_t fold_codepoint(std::uint32_t cp) noexcept {
     if (cp == 0x01A0 || cp == 0x01AF || cp == 0x0218 || cp == 0x021A) {
         return cp + 1;  // Vietnamese Ơ/Ư, Romanian Ș/Ț
     }
+    if (cp == 0x03C2) {
+        return 0x03C3;  // Greek final sigma ς -> σ
+    }
     if (cp >= 0x0391 && cp <= 0x03AB && cp != 0x03A2) {
         return cp + 0x20;  // Greek Α-Ϋ -> α-ϋ
     }
@@ -287,13 +290,29 @@ bool is_word_codepoint(std::uint32_t cp) noexcept {
         (cp >= 0xFE20 && cp <= 0xFE2F)) {
         return true;
     }
-    // Greek, Cyrillic, Hebrew, Arabic, Devanagari, Latin Extended Additional, Hangul.
-    if (cp >= 0x0370 && cp <= 0x04FF) {
+    // Greek (excluding punctuation/symbols such as ; U+037E, · U+0387, ʹ/͵/΄/΅/϶).
+    if (cp >= 0x0370 && cp <= 0x03FF) {
+        return cp != 0x0374 && cp != 0x0375 && cp != 0x037E && cp != 0x0384 && cp != 0x0385 &&
+               cp != 0x0387 && cp != 0x03F6;
+    }
+    // Cyrillic (excluding thousands sign U+0482 and enclosing marks U+0488..U+0489).
+    if (cp >= 0x0400 && cp <= 0x04FF) {
+        return cp != 0x0482 && cp != 0x0488 && cp != 0x0489;
+    }
+    // Hebrew letters and vowel/cantillation marks (excluding maqaf ־, paseq ׀, sof pasuq ׃,
+    // nun hafukha, geresh ׳, gershayim ״).
+    if (cp >= 0x0591 && cp <= 0x05F2) {
+        return cp != 0x05BE && cp != 0x05C0 && cp != 0x05C3 && cp != 0x05C6;
+    }
+    // Arabic letters, diacritics, and digits (excluding Arabic punctuation ، ؛ ؟ ٪..٭ ۔).
+    if ((cp >= 0x0620 && cp <= 0x0669) || (cp >= 0x066E && cp <= 0x06D3) || cp == 0x06D5 ||
+        (cp >= 0x06D6 && cp <= 0x06DC) || (cp >= 0x06DF && cp <= 0x06E8) ||
+        (cp >= 0x06EA && cp <= 0x06FC) || cp == 0x06FF || (cp >= 0x0750 && cp <= 0x077F)) {
         return true;
     }
-    if ((cp >= 0x0590 && cp <= 0x05FF) || (cp >= 0x0600 && cp <= 0x06FF) ||
-        (cp >= 0x0750 && cp <= 0x077F) ||
-        (cp >= 0x0900 && cp <= 0x097F && !(cp >= 0x0964 && cp <= 0x0970))) {
+    // Devanagari letters, combining marks, and digits (excluding danda U+0964, double danda
+    // U+0965, and abbreviation sign U+0970).
+    if (cp >= 0x0900 && cp <= 0x097F && cp != 0x0964 && cp != 0x0965 && cp != 0x0970) {
         return true;
     }
     if (cp >= 0x1E00 && cp <= 0x1EFF) {

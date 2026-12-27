@@ -45,16 +45,19 @@ std::string_view strip_inline_comment(std::string_view line) noexcept {
     return line;
 }
 
-std::vector<std::string_view> split_csv(std::string_view sv) {
+Result<std::vector<std::string_view>> split_csv(std::string_view sv) {
     std::vector<std::string_view> out;
     std::size_t start = 0;
     while (start <= sv.size()) {
         const std::size_t comma = sv.find(',', start);
         const std::string_view item = trim(
             comma == std::string_view::npos ? sv.substr(start) : sv.substr(start, comma - start));
-        if (!item.empty()) {
-            out.push_back(item);
+        if (item.empty()) {
+            return TranslationError{TranslationErrorCode::invalid_argument,
+                                    "Empty item in comma-separated list in model manifest",
+                                    {}};
         }
+        out.push_back(item);
         if (comma == std::string_view::npos) {
             break;
         }
@@ -324,14 +327,11 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                     } else if (key == "version") {
                         current->version = std::string(val);
                     } else if (key == "pairs") {
-                        const auto tokens = split_csv(val);
-                        if (tokens.empty()) {
-                            return TranslationError{TranslationErrorCode::invalid_argument,
-                                                    "Manifest 'pairs' must contain at least one "
-                                                    "pair",
-                                                    {}};
+                        auto tokens = split_csv(val);
+                        if (!tokens) {
+                            return std::move(tokens).error();
                         }
-                        for (std::string_view token : tokens) {
+                        for (std::string_view token : tokens.value()) {
                             auto parsed_pair = parse_pair(token);
                             if (!parsed_pair) {
                                 return std::move(parsed_pair).error();
@@ -347,14 +347,11 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                         }
                         current->artifacts.model_file = std::move(resolved).value();
                     } else if (key == "vocab") {
-                        const auto tokens = split_csv(val);
-                        if (tokens.empty()) {
-                            return TranslationError{TranslationErrorCode::invalid_argument,
-                                                    "Manifest 'vocab' must contain at least one "
-                                                    "path",
-                                                    {}};
+                        auto tokens = split_csv(val);
+                        if (!tokens) {
+                            return std::move(tokens).error();
                         }
-                        for (std::string_view token : tokens) {
+                        for (std::string_view token : tokens.value()) {
                             auto resolved = resolve_path(base_dir, token);
                             if (!resolved) {
                                 return std::move(resolved).error();
@@ -374,14 +371,11 @@ Result<ModelManifest> ModelManifest::parse(std::string_view content,
                         }
                         current->artifacts.config_file = std::move(resolved).value();
                     } else if (key == "extra") {
-                        const auto tokens = split_csv(val);
-                        if (tokens.empty()) {
-                            return TranslationError{TranslationErrorCode::invalid_argument,
-                                                    "Manifest 'extra' must contain at least one "
-                                                    "path",
-                                                    {}};
+                        auto tokens = split_csv(val);
+                        if (!tokens) {
+                            return std::move(tokens).error();
                         }
-                        for (std::string_view token : tokens) {
+                        for (std::string_view token : tokens.value()) {
                             auto resolved = resolve_path(base_dir, token);
                             if (!resolved) {
                                 return std::move(resolved).error();

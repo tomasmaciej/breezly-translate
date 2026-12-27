@@ -44,15 +44,20 @@ public final class BreezlyMlKitModelHelper {
         if supportedLanguages.contains(lowerLang) {
             return lowerLang
         }
-        if lower == "zh-hans" || lower.hasPrefix("zh-hans-") {
-            return supportedLanguages.contains(.chinese) ? .chinese : nil
-        }
-        let parts = lower.split(separator: "-")
-        if parts.count >= 2 && isRegionSubtag(parts[1]) {
-            let base = TranslateLanguage(rawValue: String(parts[0]))
-            if supportedLanguages.contains(base) {
-                return base
+        let parts = lower.split(separator: "-", omittingEmptySubsequences: false)
+        if parts.count == 2 {
+            if parts[0] == "zh" && parts[1] == "hans" {
+                return supportedLanguages.contains(.chinese) ? .chinese : nil
             }
+            if isRegionSubtag(parts[1]) {
+                let base = TranslateLanguage(rawValue: String(parts[0]))
+                if supportedLanguages.contains(base) {
+                    return base
+                }
+            }
+        } else if parts.count == 3 && parts[0] == "zh" && parts[1] == "hans" &&
+            isRegionSubtag(parts[2]) {
+            return supportedLanguages.contains(.chinese) ? .chinese : nil
         }
         return nil
     }

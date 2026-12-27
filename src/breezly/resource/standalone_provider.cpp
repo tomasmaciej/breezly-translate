@@ -66,11 +66,11 @@ Result<ModelLease> StandaloneModelProvider::acquire(
         // Exclusive access until permit destruction; no mutex held during engine calls.
         if (!state->model || state->engine != engine || state->model_id != descriptor.model_id ||
             state->version != descriptor.version) {
-            state->model.reset();
-            state->engine.reset();
             if (stop.stop_requested()) {
                 return fail(TranslationErrorCode::cancelled, "Model acquisition cancelled");
             }
+            state->model.reset();
+            state->engine.reset();
             auto loaded = engine->load_model(descriptor, stop);
             if (!loaded) {
                 return std::move(loaded).error();

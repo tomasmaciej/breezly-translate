@@ -68,6 +68,32 @@ std::uint32_t decode_utf8_prev(std::string_view text, std::size_t end) noexcept 
     return 0xFFFD;
 }
 
+std::uint32_t decode_utf8_at(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size()) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(text[pos]);
+    if (b0 < 0x80) {
+        return b0;
+    }
+    if ((b0 & 0xE0) == 0xC0 && pos + 2 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        return ((b0 & 0x1FU) << 6) | (b1 & 0x3FU);
+    }
+    if ((b0 & 0xF0) == 0xE0 && pos + 3 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+        return ((b0 & 0x0FU) << 12) | ((b1 & 0x3FU) << 6) | (b2 & 0x3FU);
+    }
+    if ((b0 & 0xF8) == 0xF0 && pos + 4 <= text.size()) {
+        const auto b1 = static_cast<unsigned char>(text[pos + 1]);
+        const auto b2 = static_cast<unsigned char>(text[pos + 2]);
+        const auto b3 = static_cast<unsigned char>(text[pos + 3]);
+        return ((b0 & 0x07U) << 18) | ((b1 & 0x3FU) << 12) | ((b2 & 0x3FU) << 6) | (b3 & 0x3FU);
+    }
+    return 0xFFFD;
+}
+
 bool is_unicode_word_codepoint(std::uint32_t cp) noexcept {
     if (cp < 0x80) {
         return is_ident_char(static_cast<char>(cp));
@@ -80,8 +106,12 @@ bool is_unicode_word_codepoint(std::uint32_t cp) noexcept {
         (cp >= 0xFE20 && cp <= 0xFE2F)) {
         return true;
     }
-    if (cp >= 0x0370 && cp <= 0x04FF) {
-        return true;
+    if (cp >= 0x0370 && cp <= 0x03FF) {
+        return cp != 0x0374 && cp != 0x0375 && cp != 0x037E && cp != 0x0384 && cp != 0x0385 &&
+               cp != 0x0387 && cp != 0x03F6;
+    }
+    if (cp >= 0x0400 && cp <= 0x04FF) {
+        return cp != 0x0482 && cp != 0x0488 && cp != 0x0489;
     }
     if (cp >= 0x1E00 && cp <= 0x1EFF) {
         return true;
@@ -147,6 +177,9 @@ bool matches_identifier(std::string_view text, std::size_t pos, std::size_t& out
             has_digit = true;
         }
         ++end;
+    }
+    if (end < text.size() && is_unicode_word_codepoint(decode_utf8_at(text, end))) {
+        return false;
     }
     if (has_underscore && has_digit) {
         out_len = end - pos;
@@ -241,8 +274,8 @@ bool matches_printf_token(std::string_view text, std::size_t pos, std::size_t& o
             return false;
         }
         if (prev_percents == 0) {
-            const char prev = text[pos - 1];
-            if (is_ascii_alpha(prev) || is_ascii_digit(prev)) {
+            const std::uint32_t prev_cp = decode_utf8_prev(text, pos);
+            if (prev_cp != '_' && is_unicode_word_codepoint(prev_cp)) {
                 return false;
             }
         }
@@ -301,8 +334,8 @@ bool matches_printf_token(std::string_view text, std::size_t pos, std::size_t& o
         return false;
     }
     ++end;
-    // Right boundary: must not be glued to an ASCII identifier char (e.g. "%score").
-    if (end < text.size() && is_ident_char(text[end])) {
+    // Right boundary: must not be glued to a Unicode word char (e.g. "%score", "%są").
+    if (end < text.size() && is_unicode_word_codepoint(decode_utf8_at(text, end))) {
         return false;
     }
     out_len = end - pos;

@@ -167,14 +167,28 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
             switch (base_low) {
                 case 'a':
                     return 0x00E0;  // à
+                case 0x00E2:
+                    return 0x1EA7;  // ầ
+                case 0x0103:
+                    return 0x1EB1;  // ằ
                 case 'e':
                     return 0x00E8;  // è
+                case 0x00EA:
+                    return 0x1EC1;  // ề
                 case 'i':
                     return 0x00EC;  // ì
                 case 'o':
                     return 0x00F2;  // ò
+                case 0x00F4:
+                    return 0x1ED3;  // ồ
+                case 0x01A1:
+                    return 0x1EDD;  // ờ
                 case 'u':
                     return 0x00F9;  // ù
+                case 0x01B0:
+                    return 0x1EEB;  // ừ
+                case 'y':
+                    return 0x1EF3;  // ỳ
                 default:
                     return 0;
             }
@@ -182,10 +196,16 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
             switch (base_low) {
                 case 'a':
                     return 0x00E1;  // á
+                case 0x00E2:
+                    return 0x1EA5;  // ấ
+                case 0x0103:
+                    return 0x1EAF;  // ắ
                 case 'c':
                     return 0x0107;  // ć
                 case 'e':
                     return 0x00E9;  // é
+                case 0x00EA:
+                    return 0x1EBF;  // ế
                 case 'i':
                     return 0x00ED;  // í
                 case 'l':
@@ -194,12 +214,18 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
                     return 0x0144;  // ń
                 case 'o':
                     return 0x00F3;  // ó
+                case 0x00F4:
+                    return 0x1ED1;  // ố
+                case 0x01A1:
+                    return 0x1EDB;  // ớ
                 case 'r':
                     return 0x0155;  // ŕ
                 case 's':
                     return 0x015B;  // ś
                 case 'u':
                     return 0x00FA;  // ú
+                case 0x01B0:
+                    return 0x1EE9;  // ứ
                 case 'y':
                     return 0x00FD;  // ý
                 case 'z':
@@ -211,12 +237,18 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
             switch (base_low) {
                 case 'a':
                     return 0x00E2;  // â
+                case 0x1EA1:
+                    return 0x1EAD;  // ậ (canonical NFD: a + U+0323 + U+0302)
                 case 'e':
                     return 0x00EA;  // ê
+                case 0x1EB9:
+                    return 0x1EC7;  // ệ (canonical NFD: e + U+0323 + U+0302)
                 case 'i':
                     return 0x00EE;  // î
                 case 'o':
                     return 0x00F4;  // ô
+                case 0x1ECD:
+                    return 0x1ED9;  // ộ (canonical NFD: o + U+0323 + U+0302)
                 case 'u':
                     return 0x00FB;  // û
                 default:
@@ -226,10 +258,30 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
             switch (base_low) {
                 case 'a':
                     return 0x00E3;  // ã
+                case 0x00E2:
+                    return 0x1EAB;  // ẫ
+                case 0x0103:
+                    return 0x1EB5;  // ẵ
+                case 'e':
+                    return 0x1EBD;  // ẽ
+                case 0x00EA:
+                    return 0x1EC5;  // ễ
+                case 'i':
+                    return 0x0129;  // ĩ
                 case 'n':
                     return 0x00F1;  // ñ
                 case 'o':
                     return 0x00F5;  // õ
+                case 0x00F4:
+                    return 0x1ED7;  // ỗ
+                case 0x01A1:
+                    return 0x1EE1;  // ỡ
+                case 'u':
+                    return 0x0169;  // ũ
+                case 0x01B0:
+                    return 0x1EEF;  // ữ
+                case 'y':
+                    return 0x1EF9;  // ỹ
                 default:
                     return 0;
             }
@@ -250,6 +302,8 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
             switch (base_low) {
                 case 'a':
                     return 0x0103;  // ă
+                case 0x1EA1:
+                    return 0x1EB7;  // ặ (canonical NFD: a + U+0323 + U+0306)
                 case 'g':
                     return 0x011F;  // ğ
                 default:
@@ -281,6 +335,35 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
                     return 0x00FC;  // ü
                 case 'y':
                     return 0x00FF;  // ÿ
+                default:
+                    return 0;
+            }
+        case 0x0309:  // hook above (Vietnamese)
+            switch (base_low) {
+                case 'a':
+                    return 0x1EA3;  // ả
+                case 0x00E2:
+                    return 0x1EA9;  // ẩ
+                case 0x0103:
+                    return 0x1EB3;  // ẳ
+                case 'e':
+                    return 0x1EBB;  // ẻ
+                case 0x00EA:
+                    return 0x1EC3;  // ể
+                case 'i':
+                    return 0x1EC9;  // ỉ
+                case 'o':
+                    return 0x1ECF;  // ỏ
+                case 0x00F4:
+                    return 0x1ED5;  // ổ
+                case 0x01A1:
+                    return 0x1EDF;  // ở
+                case 'u':
+                    return 0x1EE7;  // ủ
+                case 0x01B0:
+                    return 0x1EED;  // ử
+                case 'y':
+                    return 0x1EF7;  // ỷ
                 default:
                     return 0;
             }
@@ -338,14 +421,26 @@ std::uint32_t compose_latin_nfd(std::uint32_t base_low, bool was_upper_i,
             switch (base_low) {
                 case 'a':
                     return 0x1EA1;  // ạ
+                case 0x00E2:
+                    return 0x1EAD;  // ậ
+                case 0x0103:
+                    return 0x1EB7;  // ặ
                 case 'e':
                     return 0x1EB9;  // ẹ
+                case 0x00EA:
+                    return 0x1EC7;  // ệ
                 case 'i':
                     return 0x1ECB;  // ị
                 case 'o':
                     return 0x1ECD;  // ọ
+                case 0x00F4:
+                    return 0x1ED9;  // ộ
+                case 0x01A1:
+                    return 0x1EE3;  // ợ
                 case 'u':
                     return 0x1EE5;  // ụ
+                case 0x01B0:
+                    return 0x1EF1;  // ự
                 case 'y':
                     return 0x1EF5;  // ỵ
                 default:
@@ -903,6 +998,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     bool has_pending_latin = false;
     std::uint32_t pending_latin_cp = 0;
     bool pending_latin_was_upper_i = false;
+    bool pending_latin_uncomposed_mark = false;
     bool has_pending_cyrillic = false;
     std::uint32_t pending_cyrillic_cp = 0;
 
@@ -911,10 +1007,12 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
             return;
         }
         const std::uint32_t low = pending_latin_cp;
+        const bool extra_mark = pending_latin_uncomposed_mark;
         has_pending_latin = false;
         pending_latin_was_upper_i = false;
+        pending_latin_uncomposed_mark = false;
         append_utf8(current_latin_word, low);
-        if (is_other_latin_specific(low)) {
+        if (is_other_latin_specific(low) || extra_mark) {
             ++other_latin_specific;
             return;
         }
@@ -1063,6 +1161,8 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
                 if (composed != 0) {
                     pending_latin_cp = composed;
                     pending_latin_was_upper_i = false;
+                } else {
+                    pending_latin_uncomposed_mark = true;
                 }
                 continue;
             }
