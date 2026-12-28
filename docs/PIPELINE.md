@@ -8,26 +8,31 @@ Every `Translator::translate()` call runs a deterministic pipeline around the ac
    checks valid UTF-8, and validates `ModelDescriptor::max_input_bytes` if set.
 2. **Language resolution & auto-detection:** normalizes BCP-47 tags via `LanguageRegistry`
    (resolving aliases like `zh-TW` → `zh-Hant`). If `source` is `"auto"`, runs
-   `ILanguageDetector` (built-in Unicode script + Latin trigram heuristic detector for common
-   languages, or a custom implementation; note that unsupported languages sharing a non-Latin
-   script such as Bulgarian/Serbian Cyrillic or Persian Arabic map to the primary script heuristic
-   unless filtered via `allowed_languages` or handled by a custom detector).
+   `ILanguageDetector` (built-in Unicode script + Latin trigram heuristic detector or a custom
+   implementation). When `placeholder_protection` is enabled, protected markup (HTML tags, URLs,
+   identifiers, inline code) is stripped from the temporary detection sample so it does not bias
+   language detection. Unsupported languages sharing a script (such as Bulgarian/Serbian Cyrillic,
+   Persian/Urdu Arabic, or Marathi/Nepali Devanagari), unsupported scripts, and regional variant
+   ties (`en-US` vs `en-GB`) are calibrated to report `is_reliable = false`.
 3. **Text protection:**
    - **Placeholder protection** masks braced variables (`{hero}`, `{0}`, `{count:d}`, `{{count}}`),
      printf specifiers (`%s`, `%1$d`, `%02x`, `%.2f`), uppercase/underscored IDs (`NPC_001`),
-     URLs, HTML tags, inline code spans, and `custom_literals` in linear time before inference.
+     URLs (respecting CJK/Unicode delimiters and IPv6 brackets), HTML tags, inline code spans, and
+     Trie-indexed `custom_literals` in linear time before inference.
    - **Glossary** matches terms in linear time using a folded-Unicode Trie matcher (longest match
-     first, optional `case_sensitive` and `match_whole_word`) while skipping generated placeholder
-     tokens verbatim.
+     first, case-sensitive priority, optional `match_whole_word` with Unicode script boundary
+     awareness) while skipping generated placeholder tokens via a byte Trie.
 4. **Cache lookup (`TranslationCache`):** checks the thread-safe bounded LRU cache keyed by
-   engine, model/version, normalized pair, and `prepared_text` (so inputs differing only in masked
-   placeholder values share cached translations). Hits return immediately with
+   engine, model/version, normalized pair, `prepared_text`, and active placeholder/glossary token
+   signature (so inputs differing only in masked placeholder values share cached translations while
+   distinct masking configurations stay isolated). Hits return immediately with
    `result.from_cache == true` before restoration.
 5. **Model acquisition & inference:** acquires a `ModelLease` from `IModelProvider`, invokes
    `ITranslationModel::translate()`, and releases the lease immediately on return or error.
-6. **Restoration & validation:** restores glossary targets and original placeholders, verifies that
-   the engine did not drop or corrupt tokens (`TranslationErrorCode::placeholder_corrupted`),
-   checks `max_output_bytes`, and stores successful results in the cache.
+6. **Restoration & validation:** restores glossary targets and original placeholders in a single
+   pass, verifies that the engine did not drop or duplicate tokens
+   (`TranslationErrorCode::placeholder_corrupted`), checks `max_output_bytes`, and stores
+   successful results in the cache (best-effort).
 
 ## Sessions (`TranslationSession`)
 
@@ -57,10 +62,10 @@ auto tail  = stream.finish();
 ```
 
 - `SentenceBuffer` segments incoming UTF-8 chunks across sentence boundaries (handling decimal
-  numbers, common abbreviations, Unicode lowercase after ellipsis, CJK punctuation with chunk
-  invariance, and UTF-8 codepoint boundaries) up to `StreamOptions::max_buffer_bytes`. To keep
-  closing quotes (such as `」`) attached across chunk boundaries, a trailing CJK sentence
-  terminator at the very end of a chunk is held until the next byte arrives or `finish()` is
-  called.
+  numbers, common abbreviations, Unicode lowercase after ellipsis, grouped CJK terminators such as
+  `！！` and `！？`, closing quotes including `」`, `»`, and `》`, and UTF-8 codepoint boundaries)
+  up to `StreamOptions::max_buffer_bytes`. To keep closing quotes attached across chunk boundaries,
+  a trailing CJK sentence terminator at the very end of a chunk is held until the next byte arrives
+  or `finish()` is called.
 - Calling `stream.cancel()` or triggering `std::stop_token` transitions the stream cleanly to
   `cancelled`.

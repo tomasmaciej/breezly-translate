@@ -86,8 +86,10 @@ to `proguard-rules.pro`:
 
 ### 1.5 Android design guarantees
 
-- **Lossless UTF-8 (`byte[]`):** Input and output text cross JNI as raw UTF-8 `byte[]` instead of
-  `NewStringUTF` / `GetStringUTFChars` (which use Modified UTF-8 and corrupt 4-byte emoji/CJK).
+- **Single-pass lossless UTF-8 (`byte[]`):** Input and output text cross JNI as raw UTF-8 `byte[]`
+  instead of `NewStringUTF` / `GetStringUTFChars` (which use Modified UTF-8 and corrupt 4-byte
+  emoji/CJK), delivered directly via `MlKitOutputSink` (`translate_to_sink`) in a single inference
+  pass without retrying on large output expansions.
 - **Low-overhead thread attach/detach:** Native C++ worker threads attach once via a `thread_local`
   guard and detach automatically when the thread exits, avoiding per-call ART attach/detach overhead.
 - **Cooperative `std::stop_token` cancellation:** `ensureDownloadedCancellable` and
@@ -160,8 +162,10 @@ if (bridge_res) {
 - **Main-thread deadlock guard:** ML Kit iOS executes completion blocks on the main queue. Calling
   blocking `translate` or `ensure_downloaded` on `[NSThread isMainThread]` fails fast with an error
   instead of deadlocking the semaphore wait.
-- **Cooperative `std::stop_token` cancellation:** `ensure_downloaded_cancellable` and
-  `translate_cancellable` wake `dispatch_semaphore_wait` immediately when `std::stop_token` fires,
+- **Single-pass UTF-8 output & cooperative cancellation:** `translate_to_sink`
+  (`MlKitOutputSink`) delivers UTF-8 output in a single inference pass without retrying on large
+  expansions, and `ensure_downloaded_cancellable` / `translate_cancellable` / `translate_to_sink`
+  wake `dispatch_semaphore_wait` immediately when `std::stop_token` fires,
   returning `cancelled` without racing against in-flight completion state while the GCD completion
   block safely releases `DownloadTracker` in the background.
 - **Timeout, ARC & exception safety:** Completion blocks strongly retain `MLKTranslator`, wrap
@@ -177,10 +181,13 @@ if (bridge_res) {
 
 ## 3. Language Tag Notes & Licensing
 
-- **Script subtags (`zh-Hant`, `zh-Hans`):** Breezly's `to_mlkit_language_code()` normalizes
-  Simplified Chinese (`zh-Hans`, `zh-Hans-CN`) to ML Kit's `zh` and preserves other 4-letter
-  ISO 15924 script subtags (such as `zh-Hant`). Both reference mobile bridges refuse to silently
-  downgrade `zh-Hant` to Simplified Chinese (`zh`).
+- **Script subtags & legacy codes:** Breezly's `to_mlkit_language_code()` normalizes Simplified
+  Chinese (`zh-Hans`, `zh-Hans-CN`) to ML Kit's `zh`, canonicalizes legacy ISO 639-1 aliases
+  (`iw` → `he`, `in` → `id`, `ji` → `yi`), and preserves other 4-letter ISO 15924 script subtags
+  in Title-Case (such as `zh-Hant`). Both reference mobile bridges refuse to silently downgrade
+  `zh-Hant` to Simplified Chinese (`zh`).
+- **Per-model load locking:** `MlKitEngine::load_model()` synchronizes downloads per model ID so
+  unrelated language pairs can download/load concurrently without blocking each other.
 - **Storage footprint:** Each downloaded ML Kit language model takes roughly 30 MB on disk. Use
   `deleteDownloadedLanguage()` (Kotlin/Swift helpers) to prune unused languages.
 - **Terms & notices:** The Breezly repository does not bundle Google ML Kit binaries. Applications

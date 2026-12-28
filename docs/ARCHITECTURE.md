@@ -30,6 +30,7 @@
 | `BREEZLY_BUILD_C_API` | `ON` | Build `Breezly::C` (`bindings/c/breezly.h`) |
 | `BREEZLY_BUILD_SHARED` | `OFF` | Build shared C11 ABI library (`Breezly::CShared`, exports strictly 40 `bt_*` symbols) |
 | `BREEZLY_INSTALL` | Top-level `ON` | Generate CMake `install()`, `BreezlyConfig.cmake`, and `breezly_c.pc` |
+| `BREEZLY_BUILD_TESTS` | Top-level `ON` | Build unit and C ABI test targets (requires `BUILD_TESTING=ON`) |
 | `BREEZLY_BUILD_BERGAMOT_ENGINE` | `ON` | Build `Breezly::Bergamot` adapter |
 | `BREEZLY_BERGAMOT_SDK_DIR` | `""` | Path to cloned `browsermt/bergamot-translator` for native inference |
 | `BREEZLY_BUILD_MLKIT_ENGINE` | `ON` | Build `Breezly::MlKit` adapter |
@@ -37,6 +38,7 @@
 | `BREEZLY_MLKIT_IOS_OBJCXX` | `OFF` | Compile iOS ARC Objective-C++ bridge into `Breezly::MlKit` |
 | `BREEZLY_BUILD_EXAMPLES` | `OFF` | Build example binaries (`breezly_budgeted_provider_example`, `breezly_bergamot_cli`) |
 | `BREEZLY_BUILD_BENCHMARKS` | `OFF` | Build microbenchmark suite (`breezly_benchmarks`) |
+| `BREEZLY_BUILD_FUZZERS` | `OFF` | Build libFuzzer targets under `fuzz/` (requires Clang) |
 | `BREEZLY_ENABLE_SANITIZERS` | `OFF` | Enable ASan + UBSan (mutually exclusive with TSan) |
 | `BREEZLY_ENABLE_TSAN` | `OFF` | Enable ThreadSanitizer |
 
@@ -47,6 +49,11 @@
 cmake --preset debug && cmake --build --preset debug && ctest --preset debug --output-on-failure
 cmake --preset sanitizers && cmake --build --preset sanitizers && ctest --preset sanitizers --output-on-failure
 cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan --output-on-failure
+
+# Fuzzing (requires Clang + libFuzzer)
+cmake --preset fuzz && cmake --build --preset fuzz
+mkdir -p /tmp/fuzz_work && ./build/fuzz/fuzz_pipeline_combined /tmp/fuzz_work \
+  fuzz/corpus/pipeline_combined -dict=fuzz/dict/pipeline_combined.dict -runs=2000
 
 # Microbenchmarks
 cmake --preset benchmarks && cmake --build --preset benchmarks
@@ -69,7 +76,7 @@ cmake --install build/dist --prefix /usr/local
 **CMake (`find_package`):**
 
 ```cmake
-find_package(Breezly 0.1 CONFIG REQUIRED)
+find_package(Breezly 0.2 CONFIG REQUIRED)
 target_link_libraries(my_cpp_app PRIVATE Breezly::Core)
 target_link_libraries(my_c_app PRIVATE Breezly::CShared)
 ```

@@ -49,6 +49,17 @@ jobs:
             exit 1
           }
 
+      - name: Verify CMake and C ABI version consistency
+        run: |
+          CMAKE_VER="$(sed -nE 's/^project\(Breezly VERSION ([0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' CMakeLists.txt)"
+          C_MAJ="$(sed -nE 's/^#define BT_VERSION_MAJOR ([0-9]+)$/\1/p' bindings/c/breezly.h)"
+          C_MIN="$(sed -nE 's/^#define BT_VERSION_MINOR ([0-9]+)$/\1/p' bindings/c/breezly.h)"
+          C_PAT="$(sed -nE 's/^#define BT_VERSION_PATCH ([0-9]+)$/\1/p' bindings/c/breezly.h)"
+          C_VER="${C_MAJ}.${C_MIN}.${C_PAT}"
+          echo "CMake version: ${CMAKE_VER}, C ABI version: ${C_VER}"
+          test -n "${CMAKE_VER}"
+          test "${CMAKE_VER}" = "${C_VER}"
+
       - name: Check C/C++ formatting
         run: |
           cmake -B build/format -G Ninja -DBUILD_TESTING=OFF
@@ -250,6 +261,8 @@ jobs:
           ctest --test-dir build/pkg --output-on-failure --parallel "$(nproc)"
           cmake --install build/pkg --prefix "$PWD/build/install"
           test ! -e build/install/include/breezly/core/translation_pipeline.hpp
+          test ! -e build/install/include/breezly/engines/mlkit/mlkit_android_jni_bridge.hpp
+          test ! -e build/install/include/breezly/engines/mlkit/mlkit_ios_bridge.hpp
 
       - name: Verify strict ELF symbol isolation (40 bt_* symbols only)
         run: |
@@ -269,7 +282,7 @@ jobs:
           cat > build/consumer/CMakeLists.txt << 'EOF'
           cmake_minimum_required(VERSION 3.24)
           project(breezly_consumer LANGUAGES C CXX)
-          find_package(Breezly 0.1 CONFIG REQUIRED)
+          find_package(Breezly 0.2 CONFIG REQUIRED)
           add_executable(cpp_consumer main.cpp)
           target_link_libraries(cpp_consumer PRIVATE Breezly::Core Breezly::Bergamot Breezly::MlKit)
           add_executable(c_consumer main.c)
@@ -289,7 +302,7 @@ jobs:
           #include <string.h>
           #include "breezly.h"
           int main(void) {
-              return strcmp(bt_version_string(), "0.1.0") == 0 ? 0 : 1;
+              return strcmp(bt_version_string(), "0.2.0") == 0 ? 0 : 1;
           }
           EOF
           cmake -S build/consumer -B build/consumer/build -G Ninja \

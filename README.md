@@ -93,7 +93,7 @@ if (res) {
 
 ## Documentation
 
-- [Architecture, Build & Testing](docs/ARCHITECTURE.md) — CMake targets, presets, error model, sanitizers, and benchmarks.
+- [Architecture, Build & Testing](docs/ARCHITECTURE.md) — CMake targets, presets, error model, sanitizers, fuzzing, and benchmarks.
 - [Translation Pipeline](docs/PIPELINE.md) — language detection, placeholders, glossaries, LRU cache, sessions, and streaming.
 - [Model Providers & Memory Control](docs/PROVIDERS.md) — `IModelProvider`, `ModelLease`, memory hints, and multi-slot LRU example.
 - [C11 ABI Guide](docs/C_API.md) — `bindings/c/breezly.h` lifecycle, custom C engines, and concurrency rules.

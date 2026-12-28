@@ -13,13 +13,13 @@ running int8-quantized (`intgemm`) models. On macOS, Apple Accelerate is used au
 
 ### Fedora
 ```bash
-sudo dnf install -y git cmake ninja-build gcc-c++ pcre2-devel openblas-devel blas-devel curl gzip python3
+sudo dnf install -y git cmake ninja-build gcc-c++ pcre2-devel openblas-devel blas-devel python3
 ```
 
 ### Ubuntu / Debian
 ```bash
 sudo apt-get update && sudo apt-get install -y \
-    git cmake ninja-build g++ libpcre2-dev libopenblas-dev curl gzip python3
+    git cmake ninja-build g++ libpcre2-dev libopenblas-dev python3
 ```
 
 ### macOS (Homebrew)
@@ -29,24 +29,26 @@ brew install cmake ninja pcre2
 
 ## 2. Clone Bergamot SDK and Download Models
 
-Run the helper script to clone `browsermt/bergamot-translator` (with submodules) into
-`third_party/bergamot-translator`, download official `en-pl` and `pl-en` models from Mozilla's
-Google Cloud Storage translations registry (`models.json`), and generate `models/manifest.ini`:
+Run the helper script to clone `browsermt/bergamot-translator` (at its pinned commit SHA, with
+submodules) into `third_party/bergamot-translator`, download official `en-pl` and `pl-en` models
+from Mozilla's Google Cloud Storage translations registry (`models.json`), and generate
+`models/manifest.ini`:
 
 ```bash
 ./scripts/setup_bergamot.sh --all
 ```
 
-To fetch additional language pairs or choose a specific architecture (`base-memory`, `base`, `tiny`):
+To fetch additional language pairs, choose a specific architecture (`base-memory`, `base`, `tiny`),
+or override the SDK commit:
 ```bash
 ./scripts/setup_bergamot.sh --models en-pl pl-en en-de de-en
 ./scripts/setup_bergamot.sh --models en-de --arch tiny
-./scripts/setup_bergamot.sh --sdk --commit <sha>
+./scripts/setup_bergamot.sh --sdk --commit <40-char-sha>
 ```
 
-*(Running `--models` incrementally merges new pairs into `models/manifest.ini` instead of
-overwriting previously downloaded sections, enforces HTTPS downloads, and caps gzip
-decompression size.)*
+*(Running `--models` incrementally merges new pairs into `models/manifest.ini` — including files
+with a UTF-8 BOM — enforces HTTPS-only downloads and redirects, verifies SHA-256 digests by default,
+and caps gzip decompression size.)*
 
 > **Git hygiene:** keep `third_party/` and `models/` in `.gitignore` so upstream SDK sources and
 > model weights are never committed to the Breezly repository.
@@ -94,14 +96,17 @@ Interactive mode (reads lines from `stdin`):
 - **Isolated native dependency:** When `BREEZLY_BERGAMOT_SDK_DIR` is unset (default),
   `Breezly::Bergamot` links no external libraries and `is_native_bergamot_available()` returns
   `false`.
-- **No process aborts on bad files:** `NativeBergamotRuntime` enables Marian's
-  `setThrowExceptionOnAbort(true)` via `std::call_once` so corrupt weights or vocabularies map to
-  `TranslationErrorCode::model_load_failed` instead of calling `std::abort()`.
+- **Safe model-load error handling:** `NativeBergamotRuntime` enables Marian's
+  `setThrowExceptionOnAbort(true)` via `std::call_once` so corrupt weights or vocabularies
+  detected during model loading map to `TranslationErrorCode::model_load_failed` instead of
+  calling `std::abort()`.
 - **Clean unloading:** Each loaded `IBergamotModelSession` owns both its Marian `TranslationModel`
   and `AsyncService` worker pool. Releasing the last `ModelLease` joins worker threads before
   releasing weights and workspace buffers — compatible with external memory managers.
-- **Safe cancellation:** `std::stop_token` cancellation during translation exits immediately while
-  keeping callback state alive via `std::shared_ptr`, preventing use-after-free on worker completion.
+- **Safe cancellation & bounded in-flight work:** `std::stop_token` cancellation during translation
+  exits immediately while keeping callback state alive via `std::shared_ptr`, and an internal
+  `InFlightLimiter` bounds concurrent `AsyncService` tasks to `cpu_threads` so repeated cancelled
+  requests cannot queue unbounded background work.
 - **External YAML config opt-in:** Manifest entries declaring `config = ...` are rejected by
   default because Marian parses external YAML directly (bypassing `ModelManifest` path containment
   and overriding `BergamotRuntimeConfig`). Set `BergamotRuntimeConfig::allow_external_config_file =
