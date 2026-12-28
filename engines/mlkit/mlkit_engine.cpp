@@ -518,7 +518,8 @@ Result<std::unique_ptr<ITranslationModel>> MlKitEngine::load_model(const ModelDe
                                     "ML Kit does not support language pair", engine_id_};
         }
         const LanguagePair mlkit_pair = to_mlkit_pair(*bridge_, requested_pair);
-        const std::string expected_model_id = "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
+        const std::string expected_model_id =
+            "mlkit-" + mlkit_pair.source + "-" + mlkit_pair.target;
         if (model.model_id != expected_model_id) {
             return TranslationError{TranslationErrorCode::invalid_argument,
                                     "ML Kit model_id does not match language pair", engine_id_};
