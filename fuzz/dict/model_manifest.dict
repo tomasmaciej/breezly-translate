@@ -15,4 +15,4 @@
 ".."
 "/etc/passwd"
 "\xEF\xBB\xBF"
-"\n"
+"\x0A"
