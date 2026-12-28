@@ -1443,6 +1443,8 @@ void mlkit_sink_legacy_codes_exceptions_and_cache_isolation() {
     CHECK(to_mlkit_language_code("ji") == "yi");
     CHECK(to_mlkit_language_code("EN-US") == "en");
     CHECK(to_mlkit_language_code("PL") == "pl");
+    CHECK(to_mlkit_language_code("zh-hant-tw") == "zh-Hant");
+    CHECK(to_mlkit_language_code("ZH-HANT") == "zh-Hant");
 
     // exceptions thrown by IMlKitPlatformBridge in resolve_model() / load_model()
     // are caught and mapped to Result errors instead of escaping public APIs.

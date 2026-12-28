@@ -669,10 +669,10 @@ const std::vector<WordLexicon>& latin_lexicons() {
         },
         {
             "de",
-            {"der",   "die",   "das",   "und",    "nicht", "eine",    "einen",
-             "einem", "einer", "ist",   "sind",   "haben", "wird",    "werden",
-             "oder",  "aber",  "auch",  "noch",   "nach",  "über",    "hallo",
-             "danke", "bitte", "guten", "morgen", "welt",  "deutsch", "sehr"},
+            {"der",   "die",   "das",    "und",   "nicht",   "eine",   "einen",  "einem",
+             "einer", "ist",   "sind",   "haben", "wird",    "werden", "oder",   "aber",
+             "auch",  "noch",  "nach",   "über",  "hallo",   "danke",  "vielen", "dank",
+             "bitte", "guten", "morgen", "welt",  "deutsch", "sehr"},
             {"ich",  "sie",  "wir",  "ihr",   "ein", "mit", "von", "für", "auf",
              "aus",  "bei",  "den",  "dem",   "des", "als", "wie", "nur", "schon",
              "wenn", "kann", "dass", "durch", "zum", "zur", "was", "wer", "hier"},
@@ -753,7 +753,6 @@ const std::unordered_set<std::string_view>& other_latin_words() {
         // Dutch
         "het",
         "een",
-        "van",
         "voor",
         "niet",
         "dat",
@@ -763,7 +762,6 @@ const std::unordered_set<std::string_view>& other_latin_words() {
         "maar",
         "goede",
         "goedemorgen",
-        "dank",
         "bedankt",
         "welkom",
         "vertaling",
@@ -817,7 +815,6 @@ const std::unordered_set<std::string_view>& other_latin_words() {
         "veľmi",
         // Hungarian
         "hogy",
-        "nem",
         "egy",
         "vagy",
         "csak",
@@ -1548,7 +1545,7 @@ Result<LanguageDetectionResult> HeuristicLanguageDetector::detect(
     const double top_base_score = ranked.front().base_score;
     const bool non_latin_dominant = (total_letters - latin_count) > latin_count;
     const double evidence_scale = non_latin_dominant
-                                      ? std::min(1.0, static_cast<double>(total_letters) / 2.0)
+                                      ? std::min(1.0, static_cast<double>(total_letters) / 3.0)
                                       : std::min(1.0, top_base_score / 4.0);
 
     constexpr double kTieEpsilon = 1e-9;

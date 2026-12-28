@@ -587,13 +587,43 @@ void placeholder_unicode_right_and_left_boundaries() {
     auto restored = protector.restore(prot_sep.value().text, prot_sep.value().spans);
     CHECK(restored && restored.value() == separated);
 
-    // URLs adjacent to CJK punctuation or Unicode spaces must stop before the delimiter.
-    const std::string cjk_url = "请访问https://example.com。谢谢";
-    auto prot_cjk = protector.protect(cjk_url);
-    CHECK(prot_cjk && prot_cjk.value().spans.size() == 1);
-    CHECK(prot_cjk.value().spans[0].original == "https://example.com");
-    auto rest_cjk = protector.restore(prot_cjk.value().text, prot_cjk.value().spans);
-    CHECK(rest_cjk && rest_cjk.value() == cjk_url);
+    // URLs adjacent to CJK punctuation, CJK prose, or IPv6 brackets must preserve boundaries.
+    for (const auto& [sample, expected_url] :
+         std::vector<std::pair<std::string_view, std::string_view>>{
+             {"请访问https://example.com。谢谢", "https://example.com"},
+             {"请访问https://example.com查看详情。", "https://example.com"},
+             {"https://example.comをご覧ください。", "https://example.com"},
+             {"Connect to http://[::1].", "http://[::1]"},
+             {"[See http://[::1]:8080/api]", "http://[::1]:8080/api"},
+         }) {
+        auto prot_u = protector.protect(sample);
+        CHECK(prot_u && prot_u.value().spans.size() == 1);
+        CHECK(prot_u.value().spans[0].original == expected_url);
+        auto rest_u = protector.restore(prot_u.value().text, prot_u.value().spans);
+        CHECK(rest_u && rest_u.value() == sample);
+    }
+
+    // Case-sensitive rules must take precedence over case-insensitive rules even when multi-byte
+    // case folding makes the CI source term longer in UTF-8 bytes ("STRAẞE" 8B vs "straße" 7B).
+    Glossary sz_g({"de", "en"});
+    CHECK(sz_g.add_rule("STRAẞE", "CI_STREET", false, false));
+    CHECK(sz_g.add_rule("straße", "CS_STREET", true, false));
+    auto sz_m = sz_g.apply_before_translation("straße und STRAẞE");
+    CHECK(sz_m);
+    auto sz_r = sz_g.restore_after_translation(sz_m.value().text, sz_m.value().replacements);
+    CHECK(sz_r && sz_r.value() == "CS_STREET und CI_STREET");
+
+    Glossary tr_g({"tr", "en"});
+    CHECK(tr_g.add_rule("İ", "CI_I", false, false));
+    CHECK(tr_g.add_rule("i", "CS_I", true, false));
+    auto tr_m = tr_g.apply_before_translation("i İ");
+    CHECK(tr_m);
+    auto tr_r = tr_g.restore_after_translation(tr_m.value().text, tr_m.value().replacements);
+    CHECK(tr_r && tr_r.value() == "CS_I CI_I");
+
+    // Invalid UTF-8 in skip_tokens must be rejected cleanly.
+    expect_error(sz_g.apply_before_translation("straße", {std::string("\xC3")}),
+                 TranslationErrorCode::invalid_utf8);
 }
 
 }  // namespace

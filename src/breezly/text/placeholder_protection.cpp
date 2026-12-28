@@ -370,9 +370,13 @@ bool is_url_unicode_delimiter(std::uint32_t cp) noexcept {
     if (cp == 0x00AB || cp == 0x00BB || (cp >= 0x2018 && cp <= 0x201F)) {
         return true;
     }
-    // CJK symbols/punctuation (、 。 「 」 《 》 etc.) and fullwidth ASCII punctuation (！ （ ）
-    // ，).
-    if ((cp >= 0x3001 && cp <= 0x303F) || (cp >= 0xFF01 && cp <= 0xFF65)) {
+    // CJK symbols/punctuation (、 。 「 」 《 》 etc.), fullwidth punctuation, and CJK/Kana/Hangul
+    // scripts (so space-free CJK prose directly following a URL is never swallowed into the URL).
+    if ((cp >= 0x3001 && cp <= 0x30FF) || (cp >= 0x3130 && cp <= 0x318F) ||
+        (cp >= 0x31F0 && cp <= 0x31FF) || (cp >= 0x3400 && cp <= 0x4DBF) ||
+        (cp >= 0x4E00 && cp <= 0x9FFF) || (cp >= 0xAC00 && cp <= 0xD7AF) ||
+        (cp >= 0x1100 && cp <= 0x11FF) || (cp >= 0xF900 && cp <= 0xFAFF) ||
+        (cp >= 0xFF01 && cp <= 0xFF9D) || (cp >= 0x20000 && cp <= 0x2FA1F)) {
         return true;
     }
     return false;
@@ -416,6 +420,7 @@ bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) n
     }
     int open_parens = 0;
     int open_braces = 0;
+    int open_brackets = 0;
     while (end < text.size()) {
         const auto b0 = static_cast<unsigned char>(text[end]);
         if (b0 < 0x80) {
@@ -437,6 +442,13 @@ bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) n
                     break;
                 }
                 --open_braces;
+            } else if (c == '[') {
+                ++open_brackets;
+            } else if (c == ']') {
+                if (open_brackets == 0) {
+                    break;
+                }
+                --open_brackets;
             }
             ++end;
         } else {
@@ -449,8 +461,8 @@ bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) n
     }
     while (end > pos + prefix_len) {
         const char last = text[end - 1];
-        if (last == '.' || last == ',' || last == '!' || last == '?' || last == ']' ||
-            last == ';' || last == ':') {
+        if (last == '.' || last == ',' || last == '!' || last == '?' || last == ';' ||
+            last == ':') {
             --end;
         } else {
             break;
