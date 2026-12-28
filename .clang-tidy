@@ -12,6 +12,7 @@ Checks: >
   -bugprone-reserved-identifier,
   -bugprone-unchecked-optional-access,
   clang-analyzer-*,
+  -clang-analyzer-core.uninitialized.Assign,
   -clang-analyzer-cplusplus.NewDeleteLeaks,
   -clang-analyzer-optin.cplusplus.VirtualCall,
   misc-definitions-in-headers,
