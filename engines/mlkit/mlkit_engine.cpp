@@ -379,17 +379,21 @@ std::string to_mlkit_language_code(std::string_view canonical_bcp47_tag) {
     if (second_subtag.size() == 4 && is_ascii_alpha(second_subtag[0]) &&
         is_ascii_alpha(second_subtag[1]) && is_ascii_alpha(second_subtag[2]) &&
         is_ascii_alpha(second_subtag[3])) {
-        std::string with_script = primary + "-";
-        with_script.append(second_subtag);
-        if (with_script.size() == 7 && (with_script[0] == 'z' || with_script[0] == 'Z') &&
-            (with_script[1] == 'h' || with_script[1] == 'H') && with_script[2] == '-' &&
-            (with_script[3] == 'h' || with_script[3] == 'H') &&
-            (with_script[4] == 'a' || with_script[4] == 'A') &&
-            (with_script[5] == 'n' || with_script[5] == 'N') &&
-            (with_script[6] == 's' || with_script[6] == 'S')) {
+        const auto to_upper = [](char c) noexcept -> char {
+            return (c >= 'a' && c <= 'z') ? static_cast<char>(c - 'a' + 'A') : c;
+        };
+        const auto to_lower = [](char c) noexcept -> char {
+            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+        };
+        std::string script(4, '\0');
+        script[0] = to_upper(second_subtag[0]);
+        script[1] = to_lower(second_subtag[1]);
+        script[2] = to_lower(second_subtag[2]);
+        script[3] = to_lower(second_subtag[3]);
+        if (primary == "zh" && script == "Hans") {
             return "zh";
         }
-        return with_script;
+        return primary + "-" + script;
     }
     return primary;
 }

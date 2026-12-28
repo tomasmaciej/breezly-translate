@@ -98,15 +98,19 @@ MLKTranslateLanguage resolve_mlkit_language(const char* raw_code) {
         return nil;
     }
     NSSet<MLKTranslateLanguage>* all = MLKTranslateAllLanguages();
-    MLKTranslateLanguage exact = [all member:tag];
-    if (exact != nil) {
-        return exact;
-    }
     NSString* lower = [tag lowercaseString];
-    MLKTranslateLanguage lower_match = [all member:lower];
-    if (lower_match != nil) {
-        return lower_match;
-    }
+    auto canonicalize_legacy = [](NSString* primary) -> NSString* {
+        if ([primary isEqualToString:@"iw"]) {
+            return @"he";
+        }
+        if ([primary isEqualToString:@"in"]) {
+            return @"id";
+        }
+        if ([primary isEqualToString:@"ji"]) {
+            return @"yi";
+        }
+        return primary;
+    };
     auto is_region_subtag = [](NSString* sub) -> bool {
         if (sub.length == 2) {
             const unichar c0 = [sub characterAtIndex:0];
@@ -123,12 +127,15 @@ MLKTranslateLanguage resolve_mlkit_language(const char* raw_code) {
     };
 
     NSArray<NSString*>* parts = [lower componentsSeparatedByString:@"-"];
+    if (parts.count == 1) {
+        return [all member:canonicalize_legacy(parts[0])];
+    }
     if (parts.count == 2) {
         if ([parts[0] isEqualToString:@"zh"] && [parts[1] isEqualToString:@"hans"]) {
             return [all member:MLKTranslateLanguageChinese];
         }
         if (is_region_subtag(parts[1])) {
-            return [all member:parts[0]];
+            return [all member:canonicalize_legacy(parts[0])];
         }
     } else if (parts.count == 3 && [parts[0] isEqualToString:@"zh"] &&
                [parts[1] isEqualToString:@"hans"] && is_region_subtag(parts[2])) {

@@ -423,6 +423,19 @@ void detect_cyrillic_word_order_invariance_and_nfd() {
     // Halfwidth Katakana should still detect Japanese reliably.
     const auto hw_ja = detector.detect("ｺﾝﾆﾁﾊ ｾｶｲ");
     CHECK(hw_ja && hw_ja.value().language == "ja" && hw_ja.value().is_reliable);
+
+    // Short German/Portuguese phrases with "Dank"/"nem" must remain reliable.
+    const auto de_dank = detector.detect("Vielen Dank!");
+    CHECK(de_dank && de_dank.value().language == "de" && de_dank.value().is_reliable);
+
+    const auto pt_nem = detector.detect("Não posso fazer isso, nem você pode.");
+    CHECK(pt_nem && pt_nem.value().language == "pt" && pt_nem.value().is_reliable);
+
+    // Single isolated non-Latin symbol/character must not report is_reliable = true.
+    for (std::string_view single_char : {"α = 10", "א", "人"}) {
+        const auto sc = detector.detect(single_char);
+        CHECK(sc && !sc.value().is_reliable && sc.value().confidence < 0.5f);
+    }
 }
 
 }  // namespace

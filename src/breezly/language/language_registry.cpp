@@ -52,15 +52,19 @@ Result<LanguageTag> LanguageRegistry::register_language(std::string_view tag,
 }
 
 Result<LanguagePair> LanguageRegistry::register_pair(const LanguagePair& pair) {
-    auto src = register_language(pair.source);
+    // Validate both endpoints before mutating registry state so invalid calls leave no partial
+    // language entries behind.
+    auto src = resolve_tag(pair.source);
     if (!src) {
         return std::move(src).error();
     }
-    auto dst = register_language(pair.target);
+    auto dst = resolve_tag(pair.target);
     if (!dst) {
         return std::move(dst).error();
     }
     LanguagePair normalized{std::move(src).value(), std::move(dst).value()};
+    languages_.insert(normalized.source);
+    languages_.insert(normalized.target);
     pairs_.insert(normalized);
     return normalized;
 }

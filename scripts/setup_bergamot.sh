@@ -6,7 +6,7 @@ SDK_DIR="${ROOT_DIR}/third_party/bergamot-translator"
 MODELS_DIR="${ROOT_DIR}/models"
 BERGAMOT_REPO="https://github.com/browsermt/bergamot-translator.git"
 # Default pinned commit SHA for reproducible native Bergamot SDK builds.
-DEFAULT_BERGAMOT_COMMIT="PIN_BERGAMOT_COMMIT_SHA"
+DEFAULT_BERGAMOT_COMMIT="9271618ebbdc5d21ac4dc4df9e72beb7ce644774"
 BERGAMOT_COMMIT="${BREEZLY_BERGAMOT_COMMIT:-${DEFAULT_BERGAMOT_COMMIT}}"
 REGISTRY_URL="${BREEZLY_MODELS_REGISTRY_URL:-https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json}"
 

@@ -394,14 +394,17 @@ std::vector<std::string_view> Glossary::target_terms() const {
 }
 
 bool Glossary::rule_has_higher_priority(const CompiledRule& a, const CompiledRule& b) noexcept {
+    // Among rules terminating at the same folded trie node (matching the exact same input slice),
+    // exact case-sensitive rules must always take precedence over case-insensitive rules regardless
+    // of multi-byte case-folding byte-length differences (e.g. "straße" CS vs "STRAẞE" CI).
+    if (a.rule.case_sensitive != b.rule.case_sensitive) {
+        return a.rule.case_sensitive;
+    }
     if (a.normalized_source.size() != b.normalized_source.size()) {
         return a.normalized_source.size() > b.normalized_source.size();
     }
     if (a.rule.source_term.size() != b.rule.source_term.size()) {
         return a.rule.source_term.size() > b.rule.source_term.size();
-    }
-    if (a.rule.case_sensitive != b.rule.case_sensitive) {
-        return a.rule.case_sensitive;
     }
     return a.rule.source_term < b.rule.source_term;
 }
@@ -519,6 +522,12 @@ Result<Glossary::MaskedText> Glossary::apply_before_translation(
     if (!is_valid_utf8(text)) {
         return TranslationError{
             TranslationErrorCode::invalid_utf8, "Input text is not valid UTF-8", {}};
+    }
+    for (const auto& skip : skip_tokens) {
+        if (!is_valid_utf8(skip)) {
+            return TranslationError{
+                TranslationErrorCode::invalid_utf8, "Glossary skip token is not valid UTF-8", {}};
+        }
     }
     if (rules_.empty() || trie_.empty() || text.empty()) {
         return MaskedText{std::string(text), {}};
