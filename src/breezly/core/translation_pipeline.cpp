@@ -206,6 +206,49 @@ std::string build_token_signature(
     return sig;
 }
 
+// Strips protected placeholder tokens (HTML tags, URLs, identifiers, inline code, variables) from
+// a temporary detection sample so English markup does not bias automatic source-language detection.
+std::string strip_placeholders_for_detection(std::string_view protected_text,
+                                             const std::vector<ProtectedSpan>& spans) {
+    if (spans.empty()) {
+        return std::string(protected_text);
+    }
+    std::unordered_set<std::string_view> tokens;
+    tokens.reserve(spans.size());
+    for (const auto& span : spans) {
+        tokens.insert(span.token);
+    }
+    std::string cleaned;
+    cleaned.reserve(protected_text.size());
+    std::size_t pos = 0;
+    while (pos < protected_text.size()) {
+        const std::size_t hit = protected_text.find(kPhTokenPrefix, pos);
+        if (hit == std::string_view::npos) {
+            cleaned.append(protected_text.substr(pos));
+            break;
+        }
+        cleaned.append(protected_text.substr(pos, hit - pos));
+        const std::size_t num_start = hit + kPhTokenPrefix.size();
+        std::size_t num_end = num_start;
+        while (num_end < protected_text.size() && protected_text[num_end] >= '0' &&
+               protected_text[num_end] <= '9') {
+            ++num_end;
+        }
+        if (num_end > num_start && protected_text.substr(num_end).starts_with(kTokenSuffix)) {
+            const std::size_t token_end = num_end + kTokenSuffix.size();
+            const std::string_view candidate = protected_text.substr(hit, token_end - hit);
+            if (tokens.contains(candidate)) {
+                cleaned.push_back(' ');
+                pos = token_end;
+                continue;
+            }
+        }
+        cleaned.push_back(protected_text[hit]);
+        pos = hit + 1;
+    }
+    return cleaned;
+}
+
 }  // namespace
 
 Result<std::monostate> validate_translation_options(const LanguagePair& normalized_pair,
@@ -294,7 +337,25 @@ Result<TranslationResult> run_pipeline(const std::shared_ptr<ITranslationEngine>
                     det_opts.allowed_languages.push_back(target.value());
                 }
             }
-            auto detected = detector->detect(text, det_opts);
+            std::string detect_sample;
+            std::string_view detect_view = text;
+            if (options.placeholder_protection) {
+                auto pp_valid = validate_placeholder_options(options);
+                if (!pp_valid) {
+                    return std::move(pp_valid).error();
+                }
+                PlaceholderProtector det_protector(*options.placeholder_protection);
+                auto det_prot = det_protector.protect(text);
+                if (!det_prot) {
+                    return std::move(det_prot).error();
+                }
+                if (!det_prot.value().spans.empty()) {
+                    detect_sample = strip_placeholders_for_detection(det_prot.value().text,
+                                                                     det_prot.value().spans);
+                    detect_view = detect_sample;
+                }
+            }
+            auto detected = detector->detect(detect_view, det_opts);
             if (!detected) {
                 return std::move(detected).error();
             }

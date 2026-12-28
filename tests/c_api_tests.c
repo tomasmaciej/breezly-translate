@@ -491,7 +491,7 @@ static bt_status_t bad_len_translate(void* user_data, const char* text, size_t t
     return BT_OK;
 }
 
-static void test_audit_abi_hardening(void) {
+static void test_abi_hardening(void) {
     mock_ctx_t ctx = {0};
     bt_engine_t* engine = make_mock_engine(&ctx);
     bt_error_t err = BT_ERROR_INIT;
@@ -641,8 +641,8 @@ int main(int argc, char** argv) {
         test_session_stream_cache_override();
         return 0;
     }
-    if (strcmp(argv[1], "audit_abi_hardening") == 0) {
-        test_audit_abi_hardening();
+    if (strcmp(argv[1], "abi_hardening") == 0) {
+        test_abi_hardening();
         return 0;
     }
     return 2;

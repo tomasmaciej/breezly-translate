@@ -369,7 +369,7 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
             session_lifecycle_and_reload session_concurrency
             session_cache_inheritance_and_limits cross_stage_placeholder_glossary_collision
             whole_word_glossary_adjacent_to_placeholders
-            audit_regressions_pipeline_aliases_and_moved_from)
+            pipeline_aliases_and_moved_from_regressions)
         add_test(NAME breezly_pipeline_${test_name} COMMAND breezly_pipeline_tests ${test_name})
         set_tests_properties(breezly_pipeline_${test_name} PROPERTIES TIMEOUT 20)
     endforeach()
@@ -411,7 +411,7 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
                 manifest_trailing_slash_dot_and_cwd concurrent_load_cancellation_no_deadlock
                 manifest_symlink_escape_rejected bergamot_config_builder_and_native_flag
                 mlkit_c_bridge_utf8_and_error_paths
-                audit_pack3_manifest_bergamot_and_mlkit_hardening
+                manifest_bergamot_and_mlkit_hardening
                 mlkit_per_model_concurrent_loading
                 mlkit_c_bridge_stop_token_propagation
                 mlkit_concurrent_load_rehash_stress
@@ -430,7 +430,7 @@ if(BREEZLY_BUILD_TESTS AND BUILD_TESTING)
         set(_breezly_c_api_test_names
             basic_and_version validation_and_errors glossary_and_placeholders cache_and_session
             streaming_and_cancellation uninit_error_and_overflow coverage_defaults_and_edge_cases
-            session_stream_cache_override audit_abi_hardening)
+            session_stream_cache_override abi_hardening)
         foreach(test_name IN LISTS _breezly_c_api_test_names)
             add_test(NAME breezly_c_api_${test_name} COMMAND breezly_c_api_tests ${test_name})
             set_tests_properties(breezly_c_api_${test_name} PROPERTIES TIMEOUT 20)
@@ -554,18 +554,30 @@ if(BREEZLY_INSTALL)
         PATTERN "translation_pipeline.hpp" EXCLUDE
     )
     if(_breezly_install_engine_headers)
-        if(BREEZLY_BUILD_BERGAMOT_ENGINE AND BREEZLY_BERGAMOT_SDK_DIR)
-            install(DIRECTORY engines/include/breezly
-                DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-                FILES_MATCHING
-                PATTERN "*.hpp"
-                PATTERN "*.h"
-                PATTERN "bergamot" EXCLUDE
-            )
-        else()
-            install(DIRECTORY engines/include/breezly
-                DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+        install(DIRECTORY engines/include/breezly/engines/common
+            DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/breezly/engines"
+            FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h"
+        )
+        if(BREEZLY_BUILD_BERGAMOT_ENGINE AND NOT BREEZLY_BERGAMOT_SDK_DIR)
+            install(DIRECTORY engines/include/breezly/engines/bergamot
+                DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/breezly/engines"
                 FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h"
+            )
+        endif()
+        if(BREEZLY_BUILD_MLKIT_ENGINE)
+            set(_breezly_mlkit_header_excludes "")
+            if(NOT BREEZLY_MLKIT_ANDROID_JNI)
+                list(APPEND _breezly_mlkit_header_excludes
+                    PATTERN "mlkit_android_jni_bridge.hpp" EXCLUDE)
+            endif()
+            if(NOT BREEZLY_MLKIT_IOS_OBJCXX)
+                list(APPEND _breezly_mlkit_header_excludes
+                    PATTERN "mlkit_ios_bridge.hpp" EXCLUDE)
+            endif()
+            install(DIRECTORY engines/include/breezly/engines/mlkit
+                DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}/breezly/engines"
+                FILES_MATCHING PATTERN "*.hpp" PATTERN "*.h"
+                ${_breezly_mlkit_header_excludes}
             )
         endif()
     endif()

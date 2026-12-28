@@ -119,7 +119,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     auto res = translator.translate({std::string(text), {"en", "pl"}, opts});
     if (!res) {
         // Under an echo engine, valid inputs with valid options must never fail with
-        // placeholder_corrupted (AUD-02 cross-stage synthesis regression invariant).
+        // placeholder_corrupted.
         check(res.error().code != breezly::TranslationErrorCode::placeholder_corrupted);
         return 0;
     }

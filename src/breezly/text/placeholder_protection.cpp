@@ -360,6 +360,44 @@ bool matches_printf_token(std::string_view text, std::size_t pos, std::size_t& o
     return true;
 }
 
+bool is_url_unicode_delimiter(std::uint32_t cp) noexcept {
+    // Unicode whitespace (NBSP, EN/EM/IDEOGRAPHIC space, ZWSP, BOM, line/paragraph separators).
+    if (cp == 0x00A0 || cp == 0x1680 || (cp >= 0x2000 && cp <= 0x200B) || cp == 0x2028 ||
+        cp == 0x2029 || cp == 0x202F || cp == 0x205F || cp == 0x3000 || cp == 0xFEFF) {
+        return true;
+    }
+    // Guillemets and Unicode quotation marks.
+    if (cp == 0x00AB || cp == 0x00BB || (cp >= 0x2018 && cp <= 0x201F)) {
+        return true;
+    }
+    // CJK symbols/punctuation (、 。 「 」 《 》 etc.) and fullwidth ASCII punctuation (！ （ ）
+    // ，).
+    if ((cp >= 0x3001 && cp <= 0x303F) || (cp >= 0xFF01 && cp <= 0xFF65)) {
+        return true;
+    }
+    return false;
+}
+
+std::size_t utf8_char_len(std::string_view text, std::size_t pos) noexcept {
+    if (pos >= text.size()) {
+        return 0;
+    }
+    const auto b0 = static_cast<unsigned char>(text[pos]);
+    if (b0 < 0x80) {
+        return 1;
+    }
+    if ((b0 & 0xE0) == 0xC0 && pos + 2 <= text.size()) {
+        return 2;
+    }
+    if ((b0 & 0xF0) == 0xE0 && pos + 3 <= text.size()) {
+        return 3;
+    }
+    if ((b0 & 0xF8) == 0xF0 && pos + 4 <= text.size()) {
+        return 4;
+    }
+    return 1;
+}
+
 bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) noexcept {
     if (pos > 0 && is_unicode_word_codepoint(decode_utf8_prev(text, pos))) {
         return false;
@@ -379,26 +417,35 @@ bool matches_url(std::string_view text, std::size_t pos, std::size_t& out_len) n
     int open_parens = 0;
     int open_braces = 0;
     while (end < text.size()) {
-        const char c = text[end];
-        if (is_ascii_space(c) || c == '"' || c == '\'' || c == '<' || c == '>') {
-            break;
-        }
-        if (c == '(') {
-            ++open_parens;
-        } else if (c == ')') {
-            if (open_parens == 0) {
+        const auto b0 = static_cast<unsigned char>(text[end]);
+        if (b0 < 0x80) {
+            const char c = text[end];
+            if (is_ascii_space(c) || c == '"' || c == '\'' || c == '<' || c == '>') {
                 break;
             }
-            --open_parens;
-        } else if (c == '{') {
-            ++open_braces;
-        } else if (c == '}') {
-            if (open_braces == 0) {
+            if (c == '(') {
+                ++open_parens;
+            } else if (c == ')') {
+                if (open_parens == 0) {
+                    break;
+                }
+                --open_parens;
+            } else if (c == '{') {
+                ++open_braces;
+            } else if (c == '}') {
+                if (open_braces == 0) {
+                    break;
+                }
+                --open_braces;
+            }
+            ++end;
+        } else {
+            const std::uint32_t cp = decode_utf8_at(text, end);
+            if (is_url_unicode_delimiter(cp)) {
                 break;
             }
-            --open_braces;
+            end += utf8_char_len(text, end);
         }
-        ++end;
     }
     while (end > pos + prefix_len) {
         const char last = text[end - 1];

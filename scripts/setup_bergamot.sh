@@ -6,7 +6,7 @@ SDK_DIR="${ROOT_DIR}/third_party/bergamot-translator"
 MODELS_DIR="${ROOT_DIR}/models"
 BERGAMOT_REPO="https://github.com/browsermt/bergamot-translator.git"
 # Default pinned commit SHA for reproducible native Bergamot SDK builds.
-DEFAULT_BERGAMOT_COMMIT="9271618ebbdc5d21ac4dc4df9e72beb7ce644774"
+DEFAULT_BERGAMOT_COMMIT="PIN_BERGAMOT_COMMIT_SHA"
 BERGAMOT_COMMIT="${BREEZLY_BERGAMOT_COMMIT:-${DEFAULT_BERGAMOT_COMMIT}}"
 REGISTRY_URL="${BREEZLY_MODELS_REGISTRY_URL:-https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json}"
 
@@ -124,9 +124,12 @@ require_cmd() {
 
 if [[ $DO_SDK -eq 1 ]]; then
     require_cmd git
-    if [[ "${BERGAMOT_COMMIT}" != "latest" && ! "${BERGAMOT_COMMIT}" =~ ^[0-9a-fA-F]{40}$ ]]; then
-        echo "Error: BERGAMOT_COMMIT ('${BERGAMOT_COMMIT}') must be a full 40-character hex Git SHA or 'latest'." >&2
-        exit 1
+    if [[ "${BERGAMOT_COMMIT}" != "latest" ]]; then
+        if [[ ! "${BERGAMOT_COMMIT}" =~ ^[0-9a-fA-F]{40}$ ]]; then
+            echo "Error: BERGAMOT_COMMIT ('${BERGAMOT_COMMIT}') must be a full 40-character hex Git SHA or 'latest'." >&2
+            exit 1
+        fi
+        BERGAMOT_COMMIT="${BERGAMOT_COMMIT,,}"
     fi
     mkdir -p "$(dirname "${SDK_DIR}")"
     if [[ -d "${SDK_DIR}/.git" ]]; then
@@ -138,7 +141,7 @@ if [[ $DO_SDK -eq 1 ]]; then
             git -C "${SDK_DIR}" fetch --depth 1 origin "${BERGAMOT_COMMIT}"
             git -C "${SDK_DIR}" checkout --detach "${BERGAMOT_COMMIT}"
         fi
-        git -C "${SDK_DIR}" submodule update --init --recursive
+        git -C "${SDK_DIR}" submodule update --init --recursive --depth 1
     else
         echo "==> Cloning browsermt/bergamot-translator into ${SDK_DIR}"
         if [[ "${BERGAMOT_COMMIT}" != "latest" ]]; then
@@ -327,7 +330,7 @@ def verify_metadata(
 ) -> None:
     if check_size:
         expected_size = file_meta.get("size")
-        if isinstance(expected_size, int) and expected_size > 0:
+        if isinstance(expected_size, int) and not isinstance(expected_size, bool) and expected_size > 0:
             actual_size = path.stat().st_size
             if actual_size != expected_size:
                 raise RuntimeError(
@@ -365,7 +368,7 @@ def download_artifact(file_meta: dict, dest_dir: Path) -> Path:
             not expected_sha
             and allow_unverified_sha
             and not filename.endswith(".gz")
-            and isinstance(expected_size, int)
+            and isinstance(expected_size, int) and not isinstance(expected_size, bool)
             and expected_size > 0
             and out_path.stat().st_size == expected_size
         ):
@@ -420,7 +423,7 @@ def parse_existing_manifest(path: Path) -> dict[str, str]:
         return sections
     current_id = None
     current_lines: list[str] = []
-    for raw_line in path.read_text(encoding="utf-8").splitlines():
+    for raw_line in path.read_text(encoding="utf-8-sig").splitlines():
         stripped = raw_line.strip()
         if stripped.startswith("[model.") and stripped.endswith("]"):
             if current_id is not None:

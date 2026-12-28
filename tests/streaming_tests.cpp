@@ -382,7 +382,7 @@ void unicode_ellipsis_and_cjk_chunk_invariance() {
 }
 
 void cjk_multiple_terminators() {
-    // Regression for AUD-09: consecutive CJK terminators (！！, ！？) must stay grouped.
+    // consecutive CJK terminators (！！, ！？) must stay grouped.
     auto engine = std::make_shared<MockEngine>();
     Translator translator(engine);
 
@@ -407,7 +407,7 @@ void cjk_multiple_terminators() {
         CHECK(fin && fin.value().size() == 1);
         CHECK(fin.value()[0].text == "次");
     }
-    // Medium #12: guillemet » (U+00BB) and CJK double angle bracket 》 (U+300B) stay attached
+    // guillemet » (U+00BB) and CJK double angle bracket 》 (U+300B) stay attached
     {
         auto s = translator.create_stream({"en", "pl"}).value();
         auto r = s.push("«Привет!» Как дела? ");
