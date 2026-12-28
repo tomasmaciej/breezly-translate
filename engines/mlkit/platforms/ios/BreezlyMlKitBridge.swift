@@ -30,27 +30,32 @@ public final class BreezlyMlKitModelHelper {
     /// Strips region subtags (2 ASCII letters / 3 UN M.49 digits) and maps "zh-Hans" to Simplified
     /// Chinese (`zh`), without silently downgrading distinct scripts (e.g. "zh-Hant") or extlang
     /// subtags (e.g. "zh-yue").
+    private static func canonicalizeLegacyPrimary(_ primary: Substring) -> String {
+        switch primary {
+        case "iw": return "he"
+        case "in": return "id"
+        case "ji": return "yi"
+        default: return String(primary)
+        }
+    }
+
     public static func resolveLanguage(_ tag: String) -> TranslateLanguage? {
         let trimmed = tag.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return nil
         }
-        let exact = TranslateLanguage(rawValue: trimmed)
-        if supportedLanguages.contains(exact) {
-            return exact
-        }
         let lower = trimmed.lowercased()
-        let lowerLang = TranslateLanguage(rawValue: lower)
-        if supportedLanguages.contains(lowerLang) {
-            return lowerLang
-        }
         let parts = lower.split(separator: "-", omittingEmptySubsequences: false)
+        if parts.count == 1 {
+            let lang = TranslateLanguage(rawValue: canonicalizeLegacyPrimary(parts[0]))
+            return supportedLanguages.contains(lang) ? lang : nil
+        }
         if parts.count == 2 {
             if parts[0] == "zh" && parts[1] == "hans" {
                 return supportedLanguages.contains(.chinese) ? .chinese : nil
             }
             if isRegionSubtag(parts[1]) {
-                let base = TranslateLanguage(rawValue: String(parts[0]))
+                let base = TranslateLanguage(rawValue: canonicalizeLegacyPrimary(parts[0]))
                 if supportedLanguages.contains(base) {
                     return base
                 }

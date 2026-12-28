@@ -342,23 +342,21 @@ LanguagePair to_mlkit_pair(const IMlKitPlatformBridge& bridge, const LanguagePai
 }
 
 std::string canonicalize_legacy_primary(std::string_view primary) {
-    if (primary.size() == 2) {
-        const auto lo = [](char c) noexcept -> char {
-            return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
-        };
-        const char c0 = lo(primary[0]);
-        const char c1 = lo(primary[1]);
-        if (c0 == 'i' && c1 == 'w') {
-            return "he";
-        }
-        if (c0 == 'i' && c1 == 'n') {
-            return "id";
-        }
-        if (c0 == 'j' && c1 == 'i') {
-            return "yi";
-        }
+    std::string out;
+    out.reserve(primary.size());
+    for (char c : primary) {
+        out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
     }
-    return std::string(primary);
+    if (out == "iw") {
+        return "he";
+    }
+    if (out == "in") {
+        return "id";
+    }
+    if (out == "ji") {
+        return "yi";
+    }
+    return out;
 }
 
 }  // namespace

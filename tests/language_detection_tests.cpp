@@ -150,6 +150,15 @@ void auto_detect_pipeline_and_custom_detector() {
     Translator custom_translator(engine, {}, {}, {}, {}, std::make_shared<FixedDetector>());
     const auto r_custom = custom_translator.translate({"xyz", {"auto", "en"}});
     CHECK(r_custom && r_custom.value().languages == (LanguagePair{"pl", "en"}));
+
+    // Auto-detect with placeholder protection ignores English HTML/URL markup.
+    TranslationOptions pp_opts;
+    pp_opts.placeholder_protection = PlaceholderProtectionOptions{};
+    const auto r_markup = translator.translate(
+        {"Zapisz grę <div class=\"settings-world\">https://example.com/welcome/please</div>",
+         {"auto", "en"},
+         pp_opts});
+    CHECK(r_markup && r_markup.value().languages == (LanguagePair{"pl", "en"}));
 }
 
 void detect_allowed_regional_and_unknown() {
@@ -319,7 +328,7 @@ void detect_unsupported_shared_scripts_calibrated() {
 void detect_shared_script_ui_and_unsupported_latin() {
     HeuristicLanguageDetector detector;
 
-    // Regression for AUD-07: realistic UI/domain phrases in ru, uk, ar, hi must remain reliable.
+    // realistic UI/domain phrases in ru, uk, ar, hi must remain reliable.
     for (const auto& [expected, sample] :
          std::vector<std::pair<std::string_view, std::string_view>>{
              {"ru", "Сохранить настройки графики"},
@@ -359,7 +368,7 @@ void detect_shared_script_ui_and_unsupported_latin() {
 void detect_cyrillic_word_order_invariance_and_nfd() {
     HeuristicLanguageDetector detector;
 
-    // Regression for AUD-03: Cyrillic detection must be invariant to word order (whether a
+    // Cyrillic detection must be invariant to word order (whether a
     // Bulgarian hard-sign word appears at the start or end of the sentence).
     const auto bg_first = detector.detect("български текст с думи за превод на съдържание");
     const auto bg_last = detector.detect("текст с думи за превод на съдържание български");
@@ -368,7 +377,7 @@ void detect_cyrillic_word_order_invariance_and_nfd() {
     CHECK(bg_first.value().language == bg_last.value().language);
     CHECK(std::fabs(bg_first.value().confidence - bg_last.value().confidence) < 1e-5f);
 
-    // Regression for AUD-04: NFD (decomposed combining marks from macOS/iOS) must match NFC
+    // NFD (decomposed combining marks from macOS/iOS) must match NFC
     // for Polish, German, French, and unsupported Latin (Czech/Swedish).
     const auto pl_nfc = detector.detect("Dzień dobry, czy możesz przetłumaczyć ten tekst?");
     const auto pl_nfd =
@@ -386,7 +395,7 @@ void detect_cyrillic_word_order_invariance_and_nfd() {
         detector.detect("Dobry\u0301 den, jak se ma\u0301te? De\u030Ckuji za pr\u030Ceklad.");
     CHECK(cs_nfd && !cs_nfd.value().is_reliable && cs_nfd.value().confidence < 0.5f);
 
-    // Regression for AUD-04: multi-combining NFD sequences (Vietnamese e+0302+0301 = ế,
+    // multi-combining NFD sequences (Vietnamese e+0302+0301 = ế,
     // o+0302+0300 = ồ, a+0302+0301 = ấ) must not drop the second mark and falsely score as fr/pt.
     // Both canonical NFD (U+0323 before U+0302/U+0306) and non-canonical order must work.
     const auto vi_nfd_canon = detector.detect(
@@ -400,7 +409,7 @@ void detect_cyrillic_word_order_invariance_and_nfd() {
     CHECK(vi_nfd_noncanon && !vi_nfd_noncanon.value().is_reliable &&
           vi_nfd_noncanon.value().confidence < 0.5f);
 
-    // Medium #9: unsupported scripts (Georgian, Armenian, Bengali) mixed with an English word
+    // unsupported scripts (Georgian, Armenian, Bengali) mixed with an English word
     // must NOT falsely classify as English with 1.0 confidence; pure Georgian returns "und".
     const auto ka_pure = detector.detect("გამარჯობა, როგორ ხარ?");
     CHECK(ka_pure && ka_pure.value().language == "und" && !ka_pure.value().is_reliable);

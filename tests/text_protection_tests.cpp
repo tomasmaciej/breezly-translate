@@ -161,7 +161,7 @@ void placeholder_edge_cases() {
     auto restored = protector.restore(prot.value().text, prot.value().spans);
     CHECK(restored && restored.value() == input);
 
-    // AUD-13: URL inside braces must not swallow unmatched closing '}', while balanced braces stay
+    // URL inside braces must not swallow unmatched closing '}', while balanced braces stay
     PlaceholderProtectionOptions url_only;
     url_only.protect_braced_variables = false;
     PlaceholderProtector url_prot(url_only);
@@ -221,7 +221,7 @@ void placeholder_boolean_html_and_overlapping_prefix() {
     auto ov_restored = protector.restore(ov_prot.value().text, ov_prot.value().spans);
     CHECK(ov_restored && ov_restored.value() == ov_input);
 
-    // Boolean HTML attributes (AUD2-010) must be protected while prose "if x <a and y > b" is
+    // Boolean HTML attributes must be protected while prose "if x <a and y > b" is
     // skipped
     const std::string html_input =
         "<input disabled> <script async> <details open> if x <a and y > b";
@@ -388,7 +388,7 @@ void glossary_skip_boundary_and_multibyte_longest_match() {
 }
 
 void placeholder_html_adversarial_linear_time() {
-    // Regression for AUD-03: repeated unclosed HTML tag prefixes must finish in linear time.
+    // repeated unclosed HTML tag prefixes must finish in linear time.
     PlaceholderProtector protector;
     std::string adv;
     adv.reserve(25000 * 8);
@@ -408,7 +408,7 @@ void placeholder_html_adversarial_linear_time() {
 }
 
 void glossary_many_placeholders_linear_time() {
-    // Regression for AUD-04: 25,000 placeholders sharing prefix "__BREEZLY_PH_" must not trigger
+    // 25,000 placeholders sharing prefix "__BREEZLY_PH_" must not trigger
     // O(P^2) skip-token scanning in Glossary::apply_before_translation().
     PlaceholderProtector protector;
     std::string input;
@@ -448,7 +448,7 @@ void glossary_many_placeholders_linear_time() {
 }
 
 void glossary_nfd_combining_whole_word() {
-    // Regression for AUD-13: NFD combining diacritical mark (U+0301) is part of the word, so
+    // NFD combining diacritical mark (U+0301) is part of the word, so
     // whole-word rule "cafe" must not match prefix of "cafe\xCC\x81".
     Glossary g({"fr", "en"});
     CHECK(g.add_rule("cafe", "coffee", true, true));
@@ -461,7 +461,7 @@ void glossary_nfd_combining_whole_word() {
 }
 
 void placeholder_and_glossary_prefix_adjacent_no_corruption() {
-    // Regression for AUD-01: input containing "<prefix><digits>" (with 0 or 1 trailing '_')
+    // input containing "<prefix><digits>" (with 0 or 1 trailing '_')
     // directly before a protected span or glossary term must never corrupt round-trip restoration.
     PlaceholderProtector protector;
     for (std::string_view sample : {
@@ -497,7 +497,7 @@ void placeholder_and_glossary_prefix_adjacent_no_corruption() {
 }
 
 void placeholder_many_custom_literals_linear_time() {
-    // Regression for AUD-05: hundreds of custom literals on a large input must run in O(N) via
+    // hundreds of custom literals on a large input must run in O(N) via
     // CustomLiteralTrie without O(N*L) slowdown, preserving longest-match semantics.
     PlaceholderProtectionOptions opts;
     opts.custom_literals.reserve(502);
@@ -531,7 +531,7 @@ void placeholder_many_custom_literals_linear_time() {
 }
 
 void glossary_greek_romanian_vietnamese_case_folding() {
-    // Regression for AUD-11 #3: case-insensitive folding for Greek, Romanian, and Vietnamese.
+    // case-insensitive folding for Greek, Romanian, and Vietnamese.
     Glossary g({"el", "en"});
     CHECK(g.add_rule("Αθήνα", "Athens", false, true));
     CHECK(g.add_rule("Știință", "Science", false, true));
@@ -544,7 +544,7 @@ void glossary_greek_romanian_vietnamese_case_folding() {
 }
 
 void glossary_script_punctuation_and_final_sigma() {
-    // Regression for AUD-03: Arabic (، ؛ ؟ ۔), Greek (; ·), and Hebrew (־ ׃) punctuation must
+    // Arabic (، ؛ ؟ ۔), Greek (; ·), and Hebrew (־ ׃) punctuation must
     // act as word boundaries for match_whole_word rules.
     Glossary ar_g({"ar", "en"});
     CHECK(ar_g.add_rule("العالم", "World", true, true));
@@ -555,7 +555,7 @@ void glossary_script_punctuation_and_final_sigma() {
 
     Glossary el_g({"el", "en"});
     CHECK(el_g.add_rule("Καλημέρα", "Morning", true, true));
-    // Regression for AUD-09: Greek final sigma ς folds to σ for case-insensitive rules.
+    // Greek final sigma ς folds to σ for case-insensitive rules.
     CHECK(el_g.add_rule("Κόσμος", "World", false, true));
     auto el_m = el_g.apply_before_translation("Καλημέρα\u037E ΚΌΣΜΟΣ\u0387");
     CHECK(el_m && el_m.value().replacements.size() == 2);
@@ -571,7 +571,7 @@ void glossary_script_punctuation_and_final_sigma() {
 }
 
 void placeholder_unicode_right_and_left_boundaries() {
-    // Regression for AUD-09: identifier and printf boundaries must be symmetric for non-ASCII
+    // identifier and printf boundaries must be symmetric for non-ASCII
     // Unicode word characters on both left and right sides.
     PlaceholderProtector protector;
     const std::string glued = "żNPC_001 NPC_001ż cóż%d %są سلام%s 한글NPC_001";
@@ -586,6 +586,14 @@ void placeholder_unicode_right_and_left_boundaries() {
     CHECK(prot_sep.value().spans[2].original == "%s");
     auto restored = protector.restore(prot_sep.value().text, prot_sep.value().spans);
     CHECK(restored && restored.value() == separated);
+
+    // URLs adjacent to CJK punctuation or Unicode spaces must stop before the delimiter.
+    const std::string cjk_url = "请访问https://example.com。谢谢";
+    auto prot_cjk = protector.protect(cjk_url);
+    CHECK(prot_cjk && prot_cjk.value().spans.size() == 1);
+    CHECK(prot_cjk.value().spans[0].original == "https://example.com");
+    auto rest_cjk = protector.restore(prot_cjk.value().text, prot_cjk.value().spans);
+    CHECK(rest_cjk && rest_cjk.value() == cjk_url);
 }
 
 }  // namespace

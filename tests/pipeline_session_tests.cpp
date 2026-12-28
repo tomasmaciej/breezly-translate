@@ -344,7 +344,7 @@ void whole_word_glossary_adjacent_to_placeholders() {
     CHECK(r_pref && r_pref.value() == "__T_1__PŻ");
 }
 
-void audit_regressions_pipeline_aliases_and_moved_from() {
+void pipeline_aliases_and_moved_from_regressions() {
     auto engine = std::make_shared<MockEngine>();
 
     {
@@ -436,8 +436,8 @@ int main(int argc, char** argv) {
         {"cross_stage_placeholder_glossary_collision", cross_stage_placeholder_glossary_collision},
         {"whole_word_glossary_adjacent_to_placeholders",
          whole_word_glossary_adjacent_to_placeholders},
-        {"audit_regressions_pipeline_aliases_and_moved_from",
-         audit_regressions_pipeline_aliases_and_moved_from},
+        {"pipeline_aliases_and_moved_from_regressions",
+         pipeline_aliases_and_moved_from_regressions},
     };
     if (argc != 2) {
         return 2;

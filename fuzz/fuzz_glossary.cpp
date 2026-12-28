@@ -88,7 +88,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     check(restored.value().size() == expected_len);
 
     // Exact 1:1 round-trip invariant on case-sensitive identity rules catches silent prefix
-    // collision corruption (AUD-01).
+    // collision corruption.
     if (!identity_glossary.empty()) {
         auto id_masked = identity_glossary.apply_before_translation(text, skip_tokens);
         check(id_masked.has_value());

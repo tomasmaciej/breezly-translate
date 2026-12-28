@@ -111,25 +111,22 @@ class BreezlyMlKitBridge(
      */
     private fun resolveLanguage(tag: String): String? {
         if (tag.isEmpty()) return null
-        TranslateLanguage.fromLanguageTag(tag)?.let { return it }
         val lower = tag.lowercase(Locale.ROOT)
-        if (lower != tag) {
-            TranslateLanguage.fromLanguageTag(lower)?.let { return it }
-        }
         val parts = lower.split('-')
-        if (parts.size == 2) {
-            if (parts[0] == "zh" && parts[1] == "hans") {
-                return TranslateLanguage.CHINESE
+        return when (parts.size) {
+            1 -> TranslateLanguage.fromLanguageTag(parts[0])
+            2 -> when {
+                parts[0] == "zh" && parts[1] == "hans" -> TranslateLanguage.CHINESE
+                isRegionSubtag(parts[1]) -> TranslateLanguage.fromLanguageTag(parts[0])
+                else -> null
             }
-            if (isRegionSubtag(parts[1])) {
-                return TranslateLanguage.fromLanguageTag(parts[0])
+            3 -> if (parts[0] == "zh" && parts[1] == "hans" && isRegionSubtag(parts[2])) {
+                TranslateLanguage.CHINESE
+            } else {
+                null
             }
-        } else if (parts.size == 3 && parts[0] == "zh" && parts[1] == "hans" &&
-            isRegionSubtag(parts[2])
-        ) {
-            return TranslateLanguage.CHINESE
+            else -> null
         }
-        return null
     }
 
     private fun adjustInFlightLocked(lang: String, delta: Int) {

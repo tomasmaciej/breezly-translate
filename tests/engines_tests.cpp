@@ -579,7 +579,7 @@ void manifest_trailing_slash_dot_and_cwd() {
 }
 
 void concurrent_load_cancellation_no_deadlock() {
-    // Regression for BRZ-22 / AUD2-002: when Thread A finishes loading and Thread B is cancelled
+    // when Thread A finishes loading and Thread B is cancelled
     // simultaneously, Thread C waiting on load_cv_ must wake up and succeed without deadlocking.
     class BlockingRuntime final : public IBergamotRuntime {
        public:
@@ -916,8 +916,8 @@ void mlkit_c_bridge_utf8_and_error_paths() {
                  TranslationErrorCode::translation_failed);
 }
 
-void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
-    // AUD-20: '|' in engine_id/model_id must not falsely collide in seen_ids
+void manifest_bergamot_and_mlkit_hardening() {
+    // '|' in engine_id/model_id must not falsely collide in seen_ids
     {
         const std::string pipe_manifest =
             "[model.c]\nengine = a|b\nversion = 1\npairs = en->pl\n"
@@ -926,7 +926,7 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         CHECK(parsed && parsed.value().entries().size() == 2);
     }
 
-    // AUD-20: duplicate INI keys in the same section must be rejected
+    // duplicate INI keys in the same section must be rejected
     {
         const std::string dup_key =
             "[model.m]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
@@ -934,7 +934,7 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         expect_error(ModelManifest::parse(dup_key), TranslationErrorCode::invalid_argument);
     }
 
-    // M9: control characters / embedded NUL in manifest fields rejected
+    // control characters / embedded NUL in manifest fields rejected
     {
         std::string nul_manifest = "[model.m]\nengine = berg";
         nul_manifest.push_back('\0');
@@ -942,10 +942,10 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         expect_error(ModelManifest::parse(nul_manifest), TranslationErrorCode::invalid_argument);
     }
 
-    // AUD-27: detect_bergamot_gemm_precision distinguishes intgemm16 from int8 intgemm
+    // detect_bergamot_gemm_precision distinguishes intgemm16 from int8 intgemm
     CHECK(detect_bergamot_gemm_precision("en-pl/model.enpl.intgemm16.bin") == "int16");
 
-    // AUD-06: external config_file in manifest rejected unless allow_external_config_file=true
+    // external config_file in manifest rejected unless allow_external_config_file=true
     {
         auto manifest = ModelManifest::parse(
                             "[model.ext]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
@@ -969,7 +969,7 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         CHECK(loaded);
     }
 
-    // AUD-17: MlKitEngine::create rejects max_input_bytes == 0
+    // MlKitEngine::create rejects max_input_bytes == 0
     {
         auto bridge = std::make_shared<FakeMlKitBridge>();
         MlKitEngineConfig bad_cfg;
@@ -977,7 +977,7 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         expect_error(MlKitEngine::create(bridge, bad_cfg), TranslationErrorCode::invalid_argument);
     }
 
-    // AUD-08: canonicalize_language keeps MlKitEngine::supports() consistent with model_status()
+    // canonicalize_language keeps MlKitEngine::supports() consistent with model_status()
     {
         class CanonicalChineseBridge final : public IMlKitPlatformBridge {
            public:
@@ -1012,7 +1012,7 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         CHECK(eng->supports({"en", "zh-Hans"}));
     }
 
-    // AUD-16: C ML Kit bridge rejects callback reporting written == out_cap (no space for NUL)
+    // C ML Kit bridge rejects callback reporting written == out_cap (no space for NUL)
     {
         MlKitCBridgeVtable vt{};
         vt.supports_language = [](void*, const char*) -> bool { return true; };
@@ -1028,7 +1028,7 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         expect_error(tr.translate({"Hi", {"en", "pl"}}), TranslationErrorCode::internal_error);
     }
 
-    // R2-02 / N5: C-callback ML Kit bridge stays consistent for zh-Hans <-> zh without override
+    // C-callback ML Kit bridge stays consistent for zh-Hans <-> zh without override
     {
         MlKitCBridgeVtable vt{};
         vt.supports_language = [](void*, const char* code) -> bool {
@@ -1044,7 +1044,7 @@ void audit_pack3_manifest_bergamot_and_mlkit_hardening() {
         CHECK(eng->supports({"en", "zh-Hans"}));
     }
 
-    // N4: UTF-8 non-ASCII relative path in ModelManifest parses cleanly
+    // UTF-8 non-ASCII relative path in ModelManifest parses cleanly
     {
         auto parsed = ModelManifest::parse(
             "[model.utf8]\nengine = bergamot\nversion = 1\npairs = en->pl\n"
@@ -1304,7 +1304,7 @@ void mlkit_c_bridge_stop_token_propagation() {
 }
 
 void mlkit_concurrent_load_rehash_stress() {
-    // Regression for AUD-01: 40 concurrent distinct model_id loads trigger multiple rehashes of
+    // 40 concurrent distinct model_id loads trigger multiple rehashes of
     // MlKitEngine::loading_models_ while LoadGuard instances are live across threads.
     constexpr int kParallelPairs = 40;
 
@@ -1402,7 +1402,7 @@ void manifest_utf8_bom_and_internal_dotdot_rejected() {
                                       "vocab = a.spm, , b.spm\n"),
                  TranslationErrorCode::invalid_argument);
 
-    // Regression for AUD-02: glossary restoration synthesizing "__BREEZLY_PH_0__" next to a
+    // glossary restoration synthesizing "__BREEZLY_PH_0__" next to a
     // placeholder must not trigger false placeholder_corrupted in the combined pipeline.
     {
         auto bridge = std::make_shared<FakeMlKitBridge>();
@@ -1435,14 +1435,16 @@ void manifest_utf8_bom_and_internal_dotdot_rejected() {
 }
 
 void mlkit_sink_legacy_codes_exceptions_and_cache_isolation() {
-    // High #4: legacy ISO-639-1 codes canonicalize to ML Kit codes consistently
+    // legacy ISO-639-1 codes canonicalize to ML Kit codes consistently
     CHECK(to_mlkit_language_code("iw") == "he");
     CHECK(to_mlkit_language_code("iw-IL") == "he");
     CHECK(to_mlkit_language_code("in") == "id");
     CHECK(to_mlkit_language_code("in-ID") == "id");
     CHECK(to_mlkit_language_code("ji") == "yi");
+    CHECK(to_mlkit_language_code("EN-US") == "en");
+    CHECK(to_mlkit_language_code("PL") == "pl");
 
-    // High #3: exceptions thrown by IMlKitPlatformBridge in resolve_model() / load_model()
+    // exceptions thrown by IMlKitPlatformBridge in resolve_model() / load_model()
     // are caught and mapped to Result errors instead of escaping public APIs.
     class ThrowingCanonicalBridge final : public IMlKitPlatformBridge {
        public:
@@ -1479,7 +1481,7 @@ void mlkit_sink_legacy_codes_exceptions_and_cache_isolation() {
                  TranslationErrorCode::unsupported_language_pair);
     expect_error(teng->load_model(desc), TranslationErrorCode::unsupported_language_pair);
 
-    // High #5: translate_to_sink delivers large expansion in a SINGLE inference pass without retry.
+    // translate_to_sink delivers large expansion in a SINGLE inference pass without retry.
     struct SinkBridgeCtx {
         std::atomic<int> translate_calls{0};
     } sink_ctx;
@@ -1507,7 +1509,7 @@ void mlkit_sink_legacy_codes_exceptions_and_cache_isolation() {
     CHECK(sink_res.value().text == "SINK:Hi" + std::string(2000, '!'));
     CHECK(sink_ctx.translate_calls.load() == 1);
 
-    // Bloker #2: shared TranslationCache must NOT poison protected/glossary requests when an
+    // shared TranslationCache must NOT poison protected/glossary requests when an
     // earlier request with different masking options produced the same prepared_text.
     class MangleUnprotectedBridge final : public IMlKitPlatformBridge {
        public:
@@ -1587,8 +1589,7 @@ int main(int argc, char** argv) {
         {"manifest_symlink_escape_rejected", manifest_symlink_escape_rejected},
         {"bergamot_config_builder_and_native_flag", bergamot_config_builder_and_native_flag},
         {"mlkit_c_bridge_utf8_and_error_paths", mlkit_c_bridge_utf8_and_error_paths},
-        {"audit_pack3_manifest_bergamot_and_mlkit_hardening",
-         audit_pack3_manifest_bergamot_and_mlkit_hardening},
+        {"manifest_bergamot_and_mlkit_hardening", manifest_bergamot_and_mlkit_hardening},
         {"mlkit_per_model_concurrent_loading", mlkit_per_model_concurrent_loading},
         {"mlkit_c_bridge_stop_token_propagation", mlkit_c_bridge_stop_token_propagation},
         {"mlkit_concurrent_load_rehash_stress", mlkit_concurrent_load_rehash_stress},
