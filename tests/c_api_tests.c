@@ -92,7 +92,7 @@ static bt_engine_t* make_mock_engine(mock_ctx_t* ctx) {
 }
 
 static void test_basic_and_version(void) {
-    CHECK(strcmp(bt_version_string(), "0.1.0") == 0);
+    CHECK(strcmp(bt_version_string(), "0.2.0") == 0);
 
     mock_ctx_t ctx = {0};
     ctx.prefix = "PL:";
@@ -425,7 +425,7 @@ static void test_session_stream_cache_override(void) {
     bt_session_destroy(session);
 
     /* Session with use_cache = false: bt_stream_options_default() (override_use_cache = false)
-     * must INHERIT use_cache = false even when changing max_buffer_bytes (BRZ-28). */
+     * must inherit use_cache = false even when changing max_buffer_bytes. */
     sess_opts.use_cache = false;
     bt_session_t* nocache_session = NULL;
     CHECK(bt_session_create(translator, "en", "pl", &sess_opts, &nocache_session, &err) == BT_OK);
@@ -496,7 +496,7 @@ static void test_abi_hardening(void) {
     bt_engine_t* engine = make_mock_engine(&ctx);
     bt_error_t err = BT_ERROR_INIT;
 
-    /* H4: struct_size validation rejects zeroed/mismatched structs */
+    /* struct_size validation rejects zeroed/mismatched structs and clears out-parameters */
     {
         bt_engine_vtable_t bad_vt;
         memset(&bad_vt, 0, sizeof(bad_vt));
@@ -505,7 +505,7 @@ static void test_abi_hardening(void) {
         bad_vt.translate = mock_translate;
         bt_engine_t* out_eng = (bt_engine_t*)(uintptr_t)0x1;
         CHECK(bt_engine_create(&bad_vt, &out_eng, &err) == BT_ERR_INVALID_ARGUMENT);
-        CHECK(out_eng == NULL); /* Low #4: out param zeroed on error */
+        CHECK(out_eng == NULL);
         bt_error_clear(&err);
 
         bt_translator_config_t bad_tcfg = {0};
@@ -528,7 +528,7 @@ static void test_abi_hardening(void) {
     CHECK(bt_translator_create(engine, &tcfg, NULL, &translator, &err) == BT_OK);
     bt_engine_destroy(engine);
 
-    /* H2: oversized text_len rejected BEFORE allocation */
+    /* Oversized text_len is rejected before allocating a copy */
     {
         bt_translation_result_t res;
         memset(&res, 0xA5, sizeof(res));
@@ -538,7 +538,7 @@ static void test_abi_hardening(void) {
         bt_error_clear(&err);
     }
 
-    /* AUD-05: embedded NUL byte in valid UTF-8 preserved via text_len + trailing NUL */
+    /* Embedded NUL byte in valid UTF-8 is preserved via text_len + trailing NUL */
     {
         const char bin_utf8[7] = {'a', 'b', 'c', '\0', 'd', 'e', 'f'};
         bt_translation_result_t res = {0};
@@ -550,7 +550,7 @@ static void test_abi_hardening(void) {
         bt_translation_result_free(&res);
     }
 
-    /* AUD-03: printf tokens (%s, %1$d) and custom_literals in C ABI */
+    /* printf tokens (%s, %1$d) and custom_literals in C ABI */
     {
         const char* lits[2] = {"[[HERO]]", "XP+"};
         bt_translation_options_t opts = bt_translation_options_default();
@@ -580,7 +580,7 @@ static void test_abi_hardening(void) {
         bt_error_clear(&err);
     }
 
-    /* AUD-16: callback reporting written == out_cap (no room for NUL) rejected */
+    /* Callback reporting written == out_cap (no room for trailing NUL) is rejected */
     {
         bt_engine_vtable_t bad_len_vt;
         memset(&bad_len_vt, 0, sizeof(bad_len_vt));
